@@ -82,12 +82,12 @@ function SessionRow({ session: s, active, onSelect, onChanged }: RowProps) {
             if (e.key === 'Enter') saveTitle()
             if (e.key === 'Escape') setEditing(false)
           }}
-          className="min-w-0 flex-1 rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-gray-200 outline-none"
+          className="min-w-0 flex-1 rounded-md border border-accent/50 bg-surface px-2 py-1 text-xs text-gray-200 outline-hidden"
         />
         <button
           onClick={() => setEditing(false)}
           title="Cancel (Esc)"
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-500 hover:text-gray-300"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-gray-500 hover:text-gray-300"
         >
           <X size={12} />
         </button>
@@ -117,14 +117,14 @@ function SessionRow({ session: s, active, onSelect, onChanged }: RowProps) {
         <button
           onClick={startEdit}
           title="Rename"
-          className="flex h-5 w-5 items-center justify-center rounded text-gray-500 hover:bg-surface-border hover:text-gray-300"
+          className="flex h-5 w-5 items-center justify-center rounded-sm text-gray-500 hover:bg-surface-border hover:text-gray-300"
         >
           <Pencil size={11} />
         </button>
         <button
           onClick={handleDelete}
           title="Delete"
-          className="flex h-5 w-5 items-center justify-center rounded text-gray-500 hover:bg-red-900/30 hover:text-red-400"
+          className="flex h-5 w-5 items-center justify-center rounded-sm text-gray-500 hover:bg-red-900/30 hover:text-red-400"
         >
           <Trash2 size={11} />
         </button>
@@ -184,7 +184,7 @@ export default function SessionList() {
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Escape') setSearch('') }}
             placeholder="Search sessions…"
-            className="w-full rounded-md border border-surface-border bg-surface pl-6 pr-6 py-1 text-xs text-gray-300 placeholder-gray-600 outline-none focus:border-accent/50"
+            className="w-full rounded-md border border-surface-border bg-surface pl-6 pr-6 py-1 text-xs text-gray-300 placeholder-gray-600 outline-hidden focus:border-accent/50"
           />
           {search && (
             <button

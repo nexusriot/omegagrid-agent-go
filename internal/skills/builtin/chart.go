@@ -345,6 +345,27 @@ func niceTicks(lo, hi float64, want int) (float64, float64, float64) {
 	return math.Floor(lo/step) * step, math.Ceil(hi/step) * step, step
 }
 
+// chartTicks lists the tick values from ymin to ymax. It counts by index:
+// accumulating v += step never advanced once step fell below the float
+// spacing at v (values like 1e16 and 1e16+2), and the loop spun forever.
+func chartTicks(ymin, ymax, step float64) []float64 {
+	if !(step > 0) || math.IsInf(step, 0) || math.IsNaN(ymin) || math.IsNaN(ymax) {
+		return []float64{ymin}
+	}
+	var out []float64
+	for i := 0; i <= 50; i++ {
+		v := ymin + float64(i)*step
+		if v > ymax+step/2 {
+			break
+		}
+		if len(out) > 0 && v == out[len(out)-1] {
+			break
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 func fmtTick(v, step float64) string {
 	if math.Abs(v) >= 1e6 {
 		return strconv.FormatFloat(v/1e6, 'f', -1, 64) + "M"
@@ -391,7 +412,8 @@ func (c *canvas) axesChart(kind, title string, labels []string, series []chartSe
 
 	// Left margin fits the widest tick label.
 	left := 20
-	for v := ymin; v <= ymax+step/2; v += step {
+	ticks := chartTicks(ymin, ymax, step)
+	for _, v := range ticks {
 		left = max(left, c.textWidth(fmtTick(v, step))+16)
 	}
 	if yLabel != "" {
@@ -411,7 +433,7 @@ func (c *canvas) axesChart(kind, title string, labels []string, series []chartSe
 	yOf := func(v float64) float64 { return float64(bottom) - (v-ymin)/(ymax-ymin)*float64(bottom-top) }
 
 	// Grid + tick labels.
-	for v := ymin; v <= ymax+step/2; v += step {
+	for _, v := range ticks {
 		y := int(math.Round(yOf(v)))
 		c.rect(left, y, right, y+1, chartGrid)
 		l := fmtTick(v, step)

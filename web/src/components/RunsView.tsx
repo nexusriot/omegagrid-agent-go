@@ -16,7 +16,7 @@ const outcomeCls: Record<string, string> = {
 }
 
 function Outcome({ o }: { o: string }) {
-  return <span className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${outcomeCls[o] ?? outcomeCls.cancelled}`}>{o}</span>
+  return <span className={`rounded-sm px-1.5 py-0.5 text-[10px] font-mono ${outcomeCls[o] ?? outcomeCls.cancelled}`}>{o}</span>
 }
 
 function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -99,7 +99,7 @@ function RunDrawer({ run, onClose }: { run: RunRecord; onClose: () => void }) {
                   <code
                     key={u}
                     title={run.offered.length && !offered.has(u) ? 'not in the prompt: found via find_tools or called by name' : ''}
-                    className={`rounded px-1.5 py-0.5 ${run.offered.length && !offered.has(u) ? 'bg-amber-950/60 text-amber-300' : 'bg-indigo-950/60 text-indigo-300'}`}
+                    className={`rounded-sm px-1.5 py-0.5 ${run.offered.length && !offered.has(u) ? 'bg-amber-950/60 text-amber-300' : 'bg-indigo-950/60 text-indigo-300'}`}
                   >
                     {u}
                   </code>
@@ -129,7 +129,7 @@ export default function RunsView() {
   })
   const stats = useQuery({ queryKey: ['run-stats'], queryFn: () => fetchRunStats(7), refetchInterval: 30_000 })
   const list = runs.data?.runs ?? []
-  const inputCls = 'rounded-lg border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs text-gray-300 outline-none focus:border-accent/50'
+  const inputCls = 'rounded-lg border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs text-gray-300 outline-hidden focus:border-accent/50'
 
   return (
     <div className="flex h-full flex-col">

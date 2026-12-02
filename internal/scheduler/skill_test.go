@@ -327,3 +327,26 @@ func TestScheduleTaskAcceptsJSONStringArgs(t *testing.T) {
 		}
 	}
 }
+
+// An agent scheduling a gated skill must be gated like calling it directly.
+func TestCreatesGatedTask(t *testing.T) {
+	gated := func(skill string, args map[string]any) bool {
+		return skill == "shell_command" || (skill == "api" && args["method"] != "GET")
+	}
+	for _, c := range []struct {
+		args map[string]any
+		want bool
+	}{
+		{map[string]any{"action": "create", "skill": "shell_command", "args": map[string]any{"command": "ls"}}, true},
+		{map[string]any{"action": " Create ", "skill": "shell_command"}, true},
+		{map[string]any{"action": "create", "skill": "api", "args": `{"method":"POST"}`}, true},
+		{map[string]any{"action": "create", "skill": "api", "args": map[string]any{"method": "GET"}}, false},
+		{map[string]any{"action": "create", "skill": "weather"}, false},
+		{map[string]any{"action": "create", "prompt": "run shell_command"}, false}, // prompt tasks: unattended policy
+		{map[string]any{"action": "list", "skill": "shell_command"}, false},
+	} {
+		if got := CreatesGatedTask(c.args, gated); got != c.want {
+			t.Errorf("%v: got %v, want %v", c.args, got, c.want)
+		}
+	}
+}

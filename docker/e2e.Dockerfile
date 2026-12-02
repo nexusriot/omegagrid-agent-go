@@ -10,7 +10,7 @@
 # The gateway under test is NOT built here: docker-compose.e2e.yml builds it
 # from docker/gateway.Dockerfile, the same image definition production uses.
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 ENV CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -142,3 +142,19 @@ func TestDecodeArgs(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestParamSchema(t *testing.T) {
+	arr := ParamSchema("list", "xs")
+	if arr["type"] != "array" || arr["items"] == nil {
+		t.Fatalf("array without items: %v", arr)
+	}
+	for in, want := range map[string]string{"int": "integer", "float": "number", "bool": "boolean", "dict": "object", "": "string", "weird": "string"} {
+		p := ParamSchema(in, "d")
+		if p["type"] != want || p["description"] != "d" {
+			t.Errorf("%q → %v, want %s", in, p, want)
+		}
+		if _, ok := p["items"]; ok {
+			t.Errorf("%q has items", in)
+		}
+	}
+}

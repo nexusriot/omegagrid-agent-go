@@ -29,9 +29,10 @@ type Client struct {
 	// batch can drive one Client from several goroutines at once. mu guards the
 	// request counter and the server-assigned session id, which were previously
 	// read and written unsynchronised (duplicate JSON-RPC ids, torn session id).
-	mu        sync.Mutex
-	sessionID string
-	nextID    int
+	mu          sync.Mutex
+	sessionID   string
+	nextID      int
+	initialized bool
 
 	// listChanged is signalled (non-blocking) when the server sends
 	// notifications/tools/list_changed inside an SSE response, so the owner
@@ -60,7 +61,15 @@ func NewClient(url string, headers map[string]string, timeout time.Duration) *Cl
 
 // Initialize performs the MCP handshake: initialize request + initialized
 // notification. It records the server-assigned session ID (if any) for reuse.
+//
+// It always starts a fresh session: sending initialize with the old session
+// id gets it routed to the existing session, which session-ful servers (the
+// official TypeScript SDK among them) reject with 400 "already initialized".
 func (c *Client) Initialize(ctx context.Context) error {
+	c.mu.Lock()
+	c.sessionID = ""
+	c.initialized = false
+	c.mu.Unlock()
 	params := map[string]any{
 		"protocolVersion": ProtocolVersion,
 		"capabilities":    map[string]any{},
@@ -71,7 +80,17 @@ func (c *Client) Initialize(ctx context.Context) error {
 	}
 	// Best-effort initialized notification (no response expected).
 	_ = c.notify(ctx, "notifications/initialized", nil)
+	c.mu.Lock()
+	c.initialized = true
+	c.mu.Unlock()
 	return nil
+}
+
+// Initialized reports whether the handshake has completed on this client.
+func (c *Client) Initialized() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.initialized
 }
 
 // ListTools returns the remote server's tools, converting each inputSchema

@@ -147,10 +147,35 @@ func NewStore(path string) (*Store, error) {
 		return nil, err
 	}
 	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS task_runs_task ON task_runs(task_id, id)`)
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS scheduler_state (
+			key   TEXT PRIMARY KEY,
+			value REAL NOT NULL
+		)`); err != nil {
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Heartbeat returns the last minute any runner on this database finished
+// sweeping, so a restarted runner can catch up on the minutes it was down.
+func (s *Store) Heartbeat() (time.Time, bool) {
+	var v float64
+	if err := s.db.QueryRow(`SELECT value FROM scheduler_state WHERE key = 'swept_minute'`).Scan(&v); err != nil || v <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(0, int64(v*1e9)).UTC().Truncate(time.Minute), true
+}
+
+// SetHeartbeat records minute as swept; it never moves backwards.
+func (s *Store) SetHeartbeat(minute time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO scheduler_state(key, value) VALUES('swept_minute', ?)
+		ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)`,
+		float64(minute.Unix()))
+	return err
+}
 
 func (s *Store) Create(name, cronExpr, skill string, args map[string]any, notifyChat *int64, oneShot bool) (*Task, error) {
 	return s.CreateTask(TaskSpec{Name: name, CronExpr: cronExpr, Skill: skill, Args: args, NotifyTelegramChatID: notifyChat, OneShot: oneShot})

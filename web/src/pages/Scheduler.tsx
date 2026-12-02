@@ -63,14 +63,14 @@ function TaskRow({ task }: { task: SchedulerTask }) {
         <div className="min-w-0">
           <div className="font-medium text-sm text-gray-200">{task.name}</div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-            <code className="rounded bg-surface px-2 py-0.5 font-mono text-[11px] text-indigo-300">{task.cron_expr}</code>
+            <code className="rounded-sm bg-surface px-2 py-0.5 font-mono text-[11px] text-indigo-300">{task.cron_expr}</code>
             {task.timezone && (
               <span className="flex items-center gap-1 text-[11px] text-gray-500" title="Cron timezone">
                 <Globe size={10} /> {task.timezone}
               </span>
             )}
             {agent
-              ? <span className="flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"><Bot size={10} /> agent</span>
+              ? <span className="flex items-center gap-1 rounded-sm bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"><Bot size={10} /> agent</span>
               : <code className="font-mono text-[11px] text-gray-500">{task.skill}</code>}
             <StatusBadge enabled={task.enabled} />
             {task.one_shot && <span className="text-[10px] text-gray-500">one-shot</span>}

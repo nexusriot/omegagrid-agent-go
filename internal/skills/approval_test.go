@@ -19,6 +19,10 @@ func TestNeedsApproval(t *testing.T) {
 	write("wrap_wrap.md", "---\nname: wrap_wrap\ndescription: wraps a wrapper\nsteps:\n  - name: s\n    skill: wrap_shell\n---\n")
 	write("flagged.md", "---\nname: flagged\ndescription: flagged\nrequires_approval: true\n---\nDo it.\n")
 	write("harmless.md", "---\nname: harmless\ndescription: fine\n---\nHi.\n")
+	// Creates a skill and runs it in the next step: decided before the run,
+	// the second step names nothing that exists yet.
+	write("make_and_run.md", "---\nname: make_and_run\ndescription: x\nsteps:\n  - name: a\n    skill: skill_creator\n    args: {name: later}\n  - name: b\n    skill: later\n---\n")
+	write("calls_missing.md", "---\nname: calls_missing\ndescription: x\nsteps:\n  - name: a\n    skill: not_yet_registered\n---\n")
 
 	c, err := New(config.Config{SkillsDir: dir})
 	if err != nil {
@@ -28,6 +32,7 @@ func TestNeedsApproval(t *testing.T) {
 		"shell_command": true, "ssh_command": true, "file_write": true,
 		"wrap_shell": true, "wrap_wrap": true, "flagged": true,
 		"harmless": false, "weather": false,
+		"make_and_run": true, "calls_missing": true,
 	} {
 		if got := c.NeedsApproval(name); got != want {
 			t.Errorf("NeedsApproval(%s) = %v, want %v", name, got, want)

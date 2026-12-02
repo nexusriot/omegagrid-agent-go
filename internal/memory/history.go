@@ -2,13 +2,14 @@ package memory
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 type historyStore struct {
@@ -94,8 +95,8 @@ func (h *historyStore) searchSessions(limit int, query string) ([]SessionInfo, e
 	args := []any{}
 	if query = strings.TrimSpace(query); query != "" {
 		like := "%" + escapeLike(strings.ToLower(query)) + "%"
-		q += ` WHERE lower(s.title) LIKE ? ESCAPE '\' OR s.id IN (
-			SELECT session_id FROM messages WHERE lower(content_json) LIKE ? ESCAPE '\')`
+		q += ` WHERE omega_fold(s.title) LIKE ? ESCAPE '\' OR s.id IN (
+			SELECT session_id FROM messages WHERE omega_search_text(content_json) LIKE ? ESCAPE '\')`
 		args = append(args, like, like)
 	}
 	q += ` GROUP BY s.id ORDER BY s.id DESC LIMIT ?`
@@ -116,6 +117,31 @@ func (h *historyStore) searchSessions(limit int, query string) ([]SessionInfo, e
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// Searches match against the text a user sees, folded with Go's Unicode
+// case rules. SQLite's lower() and LIKE only fold ASCII ("Привет" never
+// matched "привет"), and content_json is JSON-encoded, where & < > and
+// quotes are escaped ("R&D" is stored as R\u0026D).
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("omega_fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return strings.ToLower(sqlText(args[0])), nil
+	})
+	sqlite.MustRegisterDeterministicScalarFunction("omega_search_text", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		return strings.ToLower(unwrapContent(sqlText(args[0]))), nil
+	})
+}
+
+func sqlText(v driver.Value) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case nil:
+		return ""
+	}
+	return fmt.Sprint(v)
 }
 
 func escapeLike(s string) string {
@@ -156,7 +182,7 @@ func (h *historyStore) searchMessages(query string, limit, excludeSession int) (
 		WHERE m.role IN ('user', 'assistant') AND m.session_id != ?`
 	args := []any{excludeSession}
 	for _, w := range words {
-		q += ` AND lower(m.content_json) LIKE ? ESCAPE '\'`
+		q += ` AND omega_search_text(m.content_json) LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(w)+"%")
 	}
 	q += ` ORDER BY m.ts DESC LIMIT ?`
@@ -187,10 +213,14 @@ func snippetAround(text, word string, n int) string {
 	if len(r) <= n {
 		return text
 	}
-	i := strings.Index(strings.ToLower(text), word)
+	// Find the match in the folded text and convert to a rune offset there:
+	// folding can change a rune's byte length, so the byte offset does not
+	// apply to text itself (it may even lie past its end).
+	lower := strings.ToLower(text)
+	i := strings.Index(lower, word)
 	at := 0
 	if i > 0 {
-		at = len([]rune(text[:i]))
+		at = min(len([]rune(lower[:i])), len(r))
 	}
 	start := max(at-n/3, 0)
 	end := min(start+n, len(r))

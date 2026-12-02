@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink } from 'react-router'
 import {
   MessageSquare, Database, Wrench, Clock, Activity, Omega, History,
 } from 'lucide-react'

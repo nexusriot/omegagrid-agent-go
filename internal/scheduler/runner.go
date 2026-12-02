@@ -132,6 +132,15 @@ func (r *Runner) tick() {
 		}
 	}()
 	now := time.Now().UTC().Truncate(time.Minute)
+	if r.lastMinute.IsZero() {
+		// First tick of this process: resume from the last minute swept
+		// before it started, so a one-shot or cron slot that fell inside a
+		// restart is not silently dropped (bounded by maxCatchupMinutes;
+		// ClaimRun keeps a slot from running twice).
+		if hb, ok := r.store.Heartbeat(); ok && hb.Before(now) {
+			r.lastMinute = hb
+		}
+	}
 	minutes := r.pendingMinutes(now)
 
 	tasks, err := r.store.ListEnabled()
@@ -154,6 +163,14 @@ func (r *Runner) tick() {
 		if !ok {
 			continue
 		}
+		if repeatsWallMinute(task, slot) {
+			continue
+		}
+		// A catch-up sweep must not fire a task for a minute before it
+		// existed.
+		if created := time.Unix(0, int64(task.CreatedAt*1e9)).Truncate(time.Minute); task.CreatedAt > 0 && slot.Before(created) {
+			continue
+		}
 		// Claim the minute that matched, not the current one, atomically:
 		// skips tasks already run in this window and, when another process
 		// shares the database, lets only one of them run it. Claiming `now`
@@ -168,6 +185,11 @@ func (r *Runner) tick() {
 			continue
 		}
 		r.runTask(task)
+	}
+	// Only a complete sweep advances the persisted heartbeat: a sweep cut
+	// short by shutdown left tasks for the next process to pick up.
+	if err := r.store.SetHeartbeat(now); err != nil {
+		log.Printf("scheduler: recording sweep heartbeat failed: %v", err)
 	}
 	r.runDueRetries(time.Now())
 }
@@ -227,16 +249,67 @@ func latestMatch(cronExpr string, minutes []time.Time) (time.Time, bool) {
 	return latestMatchIn(cronExpr, minutes, time.UTC)
 }
 
-// latestMatchIn evaluates the expression on the wall clock of loc. Across a
-// DST change a wall-clock minute can occur twice (fall back: both fire, they
-// are distinct instants) or not at all (spring forward: skipped).
+// latestMatchIn evaluates the expression on the wall clock of loc. For a
+// fixed-time expression (no wildcard in the minute or hour field) a minute
+// that a spring-forward DST jump skipped on the wall clock is run at the
+// first real minute after the jump, as cronie and vixie cron do — otherwise a
+// daily 02:30 job silently did not run that day. Wildcard expressions keep
+// following elapsed time.
 func latestMatchIn(cronExpr string, minutes []time.Time, loc *time.Location) (time.Time, bool) {
+	fixed := isFixedTime(cronExpr)
 	for i := len(minutes) - 1; i >= 0; i-- {
 		if Matches(cronExpr, minutes[i].In(loc)) {
 			return minutes[i], true
 		}
+		if fixed && skippedWallMinuteMatches(cronExpr, minutes[i], loc) {
+			return minutes[i], true
+		}
 	}
 	return time.Time{}, false
+}
+
+// isFixedTime reports whether the expression names its minutes and hours
+// explicitly (no "*"): the jobs DST adjustments apply to.
+func isFixedTime(cronExpr string) bool {
+	parts := strings.Fields(cronExpr)
+	return len(parts) == 5 && !strings.Contains(parts[0], "*") && !strings.Contains(parts[1], "*")
+}
+
+// skippedWallMinuteMatches reports whether m is the first minute after a
+// forward DST jump in loc and the expression matches one of the wall-clock
+// minutes the jump skipped.
+func skippedWallMinuteMatches(cronExpr string, m time.Time, loc *time.Location) bool {
+	prev := m.Add(-time.Minute).In(loc)
+	_, offPrev := prev.Zone()
+	_, offCur := m.In(loc).Zone()
+	if offCur <= offPrev {
+		return false
+	}
+	// On a clock that kept the old offset, the skipped wall minutes follow
+	// prev one by one.
+	before := prev.In(time.FixedZone("", offPrev))
+	for k := 1; k <= (offCur-offPrev)/60; k++ {
+		if Matches(cronExpr, before.Add(time.Duration(k)*time.Minute)) {
+			return true
+		}
+	}
+	return false
+}
+
+// repeatsWallMinute reports whether slot is a second occurrence, after a
+// fall-back DST change, of a wall-clock minute a fixed-time task already ran
+// at. Those run once, as in cronie; ClaimRun alone saw two distinct instants.
+func repeatsWallMinute(t *Task, slot time.Time) bool {
+	if t.LastRunAt == nil || !isFixedTime(t.CronExpr) {
+		return false
+	}
+	loc := t.Location()
+	last := time.Unix(0, int64(*t.LastRunAt*1e9)).In(loc)
+	cur := slot.In(loc)
+	if last.Equal(slot) || slot.Sub(last) > 2*time.Hour || slot.Before(last) {
+		return false
+	}
+	return last.Format("2006-01-02 15:04") == cur.Format("2006-01-02 15:04")
 }
 
 func (r *Runner) runTask(t *Task) {
@@ -345,7 +418,24 @@ func (r *Runner) safeExec(ctx context.Context, t *Task) (res any, err error) {
 		}
 		return r.agent(ctx, t.Prompt)
 	}
-	return r.exec(ctx, t.Skill, t.Args)
+	res, err = r.exec(ctx, t.Skill, t.Args)
+	if err == nil {
+		err = resultError(res)
+	}
+	return res, err
+}
+
+// resultError reports the failure a skill signalled in-band. Skills report
+// most failures as {"error": "..."} with a nil Go error (the agent loop reads
+// them that way); counting those as successes recorded failed runs as ok and
+// never armed max_retries.
+func resultError(res any) error {
+	if m, ok := res.(map[string]any); ok {
+		if msg, _ := m["error"].(string); strings.TrimSpace(msg) != "" {
+			return errors.New(msg)
+		}
+	}
+	return nil
 }
 
 // reminderMessage returns the bare reminder text for successful runs of the

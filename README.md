@@ -83,6 +83,16 @@ internal/
       markdown.go       html_to_markdown
       knowledge.go      wikipedia, currency_convert, github
       workspace.go      file_list, file_read, file_write, pdf_text
+      monitor.go        uptime_check, ssl_labs_grade, dns_propagation (history in statedb.go's SQLite file)
+      calendar.go       calendar_ics
+      imap.go           imap_search (charset.go decodes non-UTF-8 mail and feeds)
+      todo.go           todo
+      sqlquery.go       sql_query (+ sqlfiles.go: CSV/TSV/JSONL as SQLite tables)
+      chart.go          chart_render
+      yamlquery.go      yaml_query
+      prometheus.go     prometheus_query
+      openapi.go        openapi
+    examples/           Bundled example pipelines (go:embed), installed into SKILLS_DIR
     markdown/           Markdown skill loader + pipeline executor
     netguard/           SSRF guard: vets every outbound skill dial (after DNS resolution)
   search/               Native web_search skill (DuckDuckGo HTML scrape, no API key)
@@ -93,16 +103,17 @@ test/e2e/               End-to-end suite — drives a running gateway over HTTP
 web/                    React frontend — built by frontend container, served by nginx
   src/
     api/                TypeScript REST client, SSE stream helper, API types
-    components/         Layout, SessionList, ChatBubble, ToolCard, MemoryEditModal, SkillEditor,
-                        TaskCreateModal, TaskRunHistory, UsagePanel
+    components/         Layout, SessionList, ChatBubble, ToolCard, ApprovalCard, ApprovalsView, RunsView,
+                        MemoryEditModal, SkillEditor, TaskCreateModal, TaskRunHistory, UsagePanel
     lib/                Cron next-run preview (mirrors the Go matcher), time formatting, download, debounce
     pages/              Chat, Memory, Skills, Scheduler, Activity, Health
     store/              Zustand chat + stream state
-  package.json          Vite + React 18 + TypeScript + Tailwind project
+  test/                 node --test suites (cron preview, SSE parser) run by `npm test`
+  package.json          Vite 8 + React 19 + TypeScript + Tailwind 4 project (Node ^20.19 or ≥ 22.12; Docker and CI use 26)
 docker/
-  frontend.Dockerfile   node:20-alpine build → nginx:1.27-alpine serve
-  gateway.Dockerfile    golang:1.25-bookworm build → distroless runtime (~16 MB)
-  telegram.Dockerfile   golang:1.25-bookworm build → distroless runtime (~12 MB)
+  frontend.Dockerfile   node:26-alpine build → nginx:1.27-alpine serve
+  gateway.Dockerfile    golang:1.27-bookworm build → distroless runtime (~16 MB)
+  telegram.Dockerfile   golang:1.27-bookworm build → distroless runtime (~12 MB)
   e2e.Dockerfile        mockllm + the compiled e2e test binary
   migrate.Dockerfile    Three-stage: Python exporter, Go builder, distroless importer (migration only)
   nginx.conf            SPA routing + /api proxy + SSE streaming support
@@ -381,7 +392,7 @@ and falls back to plain text when piped (so `omega ask … | jq` works).
 |---|---|---|
 | Chat | `/ui/` | Streaming agent chat with live tool-call cards, markdown rendering; session sidebar with search (titles and message text), inline rename and delete |
 | Memory | `/ui/memory` | Semantic search, manual add (namespace, expiry), browse-all list with namespace filter, namespace / expiry badges, **edit** (text, metadata, expiry), delete, JSONL **export** (optionally with embeddings) and **import** |
-| Skills | `/ui/skills` | Browse all skills with parameter schemas and a builtin / markdown / remote badge; **skill playground** (▶ button) with pretty / raw / timing tabs; **markdown skill editor** (new / edit / delete) with live validation |
+| Skills | `/ui/skills` | Browse every registry skill (built-in, markdown, MCP; not the native agent tools `schedule_task` / `web_search` / `bookmark`) with parameter schemas and a builtin / markdown / remote badge; **skill playground** (▶ button) with pretty / raw / timing tabs; **markdown skill editor** (new / edit / delete) with live validation |
 | Scheduler | `/ui/scheduler` | Create tasks that run a skill or ask the agent, with time zone (the "Next:" preview is evaluated in it), retries, one-shot and Telegram chat; enable/disable, delete, **Run now**, per-task **run history**, pending-retry display |
 | Activity | `/ui/activity` | Three tabs. **Tool calls**: the skill/tool invocation audit log (filter by skill or session, errors-only, JSON drawer, replay). **Runs**: one row per agent run with outcome, tools used, LLM calls, tokens and duration, a 7-day summary (p95 latency, tokens, approval wait, retrieval miss rate, tools retrieval ranks too low). **Approvals**: every approval decision (who, how long it waited, rule / session / timeout), active session grants with revoke, configured allow-rules. Auto-refreshes every 10 s |
 | Health | `/ui/health` | Live gateway + provider status and the gateway version (auto-refreshes every 30 s) and a **usage** panel: queries and tool calls per hour/day over 24 h / 7 d / 30 d with errors highlighted, plus a top-skills table |
@@ -398,7 +409,7 @@ Everything is compiled into the gateway binary (pure Go, no CGO, distroless runt
 - Cron scheduler (SQLite store, matcher, runner) — run by the gateway only; atomic per-minute task claims; per-task time zones, agent-prompt tasks, persisted retries, run history and run-now (see [Scheduler](#scheduler))
 - Telegram bot with SQLite auth allowlist
 - `omega` CLI binary with local + remote modes (`cmd/cli`)
-- **Skill playground** endpoint (`POST /api/skills/{name}/invoke`) for invoking any skill directly without going through the agent loop
+- **Skill playground** endpoint (`POST /api/skills/{name}/invoke`) for invoking any registry skill directly without going through the agent loop (the native agent tools `schedule_task`, `web_search` and `bookmark` are not exposed here)
 - **MCP server + client** (`POST /mcp`): expose skills as MCP tools and consume tools from remote MCP servers — hand-rolled JSON-RPC 2.0, no SDK dependency
 
 **Memory & history:**
@@ -475,9 +486,9 @@ Everything is compiled into the gateway binary (pure Go, no CGO, distroless runt
 
 | Skill | Description |
 |---|---|
-| `schedule_task` | Create / list / delete / delete_all / enable / disable cron tasks against the Go scheduler. `cron_expr` is validated at creation time (UTC) — a malformed expression, or a date no calendar has (`0 0 30 2 *`), is rejected instead of creating a task that never fires. `args` may be an object or a JSON-object string. Pass `one_shot=true` for a one-time task that is disabled the moment it is claimed to run (e.g. a reminder at a specific time) |
+| `schedule_task` | Create / list / history / delete / delete_all / enable / disable cron tasks against the Go scheduler; a task runs a skill or an agent `prompt`, in a `timezone` (default UTC), with optional `max_retries`. `cron_expr` is validated at creation time — a malformed expression, or a date no calendar has (`0 0 30 2 *`), is rejected instead of creating a task that never fires. `args` may be an object or a JSON-object string. Pass `one_shot=true` for a one-time task that is disabled the moment it is claimed to run (e.g. a reminder at a specific time) |
 | `web_search` | DuckDuckGo HTML search (no API key); returns title / URL / snippet (a result with no snippet gets an empty one, never its neighbour's) |
-| `bookmark` | Save a page to vector memory (title and description fetched, plus the agent's summary, your note and tags; one entry per URL) and find it later by meaning; `search` / `list` / `delete` |
+| `bookmark` | Save a page to vector memory (`add`: title and description fetched, plus the agent's summary, your note and tags; one entry per URL, re-adding updates it) and find it later by meaning; `search` / `list` / `delete` |
 
 Plus the tools every agent run gets: `vector_add` and `vector_search` (vector
 memory, see [Memory management API](#memory-management-api)) and
@@ -493,9 +504,11 @@ preview all read cron the same way:
 - Five fields — minute, hour, day-of-month, month, day-of-week — evaluated in
   the task's **time zone** (`timezone`, an IANA name such as `Europe/Berlin`;
   UTC when unset). The UI preview shows each fire time in your local time and
-  in the task's zone. Across a DST change a wall-clock minute can happen twice
-  (fall back: the task fires both times) or not at all (spring forward:
-  skipped). `cron_schedule` always answers in UTC.
+  in the task's zone. Across a DST change, fixed-time tasks (no `*` in the
+  minute or hour field) behave like cronie: a wall-clock time that repeats
+  (fall back) runs once, and one the clock skips (spring forward) runs right
+  after the jump. Wildcard tasks follow elapsed time. `cron_schedule` always
+  answers in UTC.
 - Each field takes `*`, `*/S`, `N`, `A-B`, `A-B/S`, `N/S` (N through the field
   maximum, so `5/15` is :05, :20, :35, :50) and comma lists. Month and weekday
   accept three-letter names (`jan`, `mon-fri`); weekday `7` is Sunday.
@@ -670,7 +683,7 @@ the playground by `PLAYGROUND_DISABLED`):
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/skills` | Every skill, each with `kind`: `builtin`, `markdown` or `remote` (MCP) |
+| `GET` | `/api/skills` | Every registry skill, each with `kind`: `builtin`, `markdown` or `remote` (MCP). The native agent tools `schedule_task`, `web_search` and `bookmark` are not listed |
 | `GET` | `/api/skills/{name}/source` | A markdown skill's file content (404 for other kinds) |
 | `POST` | `/api/skills/validate` | `{content}` → `{ok:true, skill}` or `{ok:false, error}`; saves nothing |
 | `POST` | `/api/skills/source` | `{content}` → validate, write `SKILLS_DIR/<name>.md` atomically, hot-register; `{skill, created}` |
@@ -949,7 +962,7 @@ all, which is still marginally cheaper.
 
 ## Telegram bot
 
-Commands (anything else is sent to the agent as a plain question):
+Commands (plain text that is not a `/command` is sent to the agent as a question; unknown commands are ignored):
 
 | Command | What |
 |---|---|
@@ -1005,7 +1018,7 @@ its API as privileged.
   timeout and 120 s idle timeout. SIGTERM cancels in-flight requests, and
   `/api/query` aborts the agent run when the client disconnects.
 - **Outbound skill connections** (`netguard`). Every dial is checked after DNS
-  resolution (redirects included): link-local / cloud metadata
+  resolution (configured `SKILL_PROMETHEUS` servers excepted) (redirects included): link-local / cloud metadata
   (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`), unspecified and multicast
   addresses are always refused. `SKILL_ALLOW_PRIVATE_NETWORKS=false` also
   blocks loopback, RFC1918, ULA and CGNAT. NAT64 (`64:ff9b::/96`) and 6to4
@@ -1115,7 +1128,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `DOCKER_NETWORK_MTU` | `1500` | Compose network MTU (Docker Compose only). Set to your VPN tunnel MTU (e.g. `1420` for WireGuard) when the host routes through a VPN |
 | `DATA_DIR` | `/app/data` | Root directory for all persistent data |
 | `LLM_PROVIDER` | `ollama` | `ollama` \| `openai` \| `openai-codex` \| `digitalocean` \| `opencode` (aliases: `do`, `codex`, `opencode-go`, `opencode-zen`, `zen`) |
-| `CHAT_MODEL` | — | Chat model for whichever provider is active. Overrides the built-in default; the provider's own `*_CHAT_MODEL` variable, if set, wins over it |
+| `CHAT_MODEL` | — | Chat model for whichever provider is active. Overrides the built-in default; the provider's own model variable (`OLLAMA_MODEL`, `*_CHAT_MODEL`), if set, wins over it. `docker-compose.yml` always sets `OLLAMA_MODEL`, so with Ollama under Docker change that instead |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama server URL |
 | `OLLAMA_MODEL` | `llama3:latest` | Ollama chat model |
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Ollama embeddings model (for vector memory) |
@@ -1138,7 +1151,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `OPENCODE_CHAT_MODEL` | `kimi-k2.7-code` | opencode chat model (`claude-sonnet-5` on the `zen` tier) |
 | `OPENCODE_SESSION_ID` | random per process | Value for the mandatory `x-opencode-session` header. Pin it to share one prompt-cache lane across processes |
 | `OPENCODE_TIMEOUT` | `120` | opencode request timeout (seconds) |
-| `EMBED_PROVIDER` | `{LLM_PROVIDER}` | Embeddings backend, when it should differ from the chat provider. Required in practice for `opencode`, which serves no embeddings |
+| `EMBED_PROVIDER` | `{LLM_PROVIDER}` | Embeddings backend, when it should differ from the chat provider. `opencode` serves no embeddings, so with it unset embeddings fall back to Ollama; set it when no Ollama is reachable |
 | `AGENT_DB` | `{DATA_DIR}/agent_memory.sqlite3` | Conversation history database |
 | `AGENT_VECTOR_DIR` | `{DATA_DIR}/chromem` | chromem-go vector database directory |
 | `AGENT_VECTOR_COLLECTION` | `memories` | Collection name inside the vector database |
@@ -1160,7 +1173,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `AUTO_MEMORY_EXTRACT` | `false` | After each final answer, run a background LLM pass that distils the turn into durable facts and stores them in vector memory (tagged `source=auto-extract`). Existing SHA256 + cosine dedup applies. At most 2 passes run at once; extra passes are dropped |
 | `AUTO_MEMORY_MAX_FACTS` | `5` | Maximum facts stored per turn by auto-extraction |
 | `AUTO_MEMORY_MIN_ANSWER_LEN` | `80` | Skip auto-extraction when the final answer is shorter than this many characters |
-| `PLAYGROUND_DISABLED` | `false` | Disable `POST /api/skills/{name}/invoke` (skill playground) |
+| `PLAYGROUND_DISABLED` | `false` | Disable the endpoints that run or change skills outside the agent loop: `POST /api/skills/{name}/invoke` (playground), `POST /api/invocations/{id}/replay`, and saving / deleting markdown skills (`POST /api/skills/source`, `DELETE /api/skills/{name}`) |
 | `OMEGA_REMOTE` | — | Base URL of a running gateway; switches the `omega` CLI from local to remote mode |
 | `SKILLS_DIR` | `{DATA_DIR}/skills` | Directory for dynamic markdown skills |
 | `SKILL_HTTP_TIMEOUT` | `30` | Timeout for HTTP-based skills (seconds) |
@@ -1172,7 +1185,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `SKILL_SSH_IDENTITY_FILE` | — | Path to SSH private key file |
 | `SKILL_SSH_KNOWN_HOSTS` | `{DATA_DIR}/ssh_known_hosts` | known_hosts file `ssh_command` checks host keys against |
 | `SKILL_SSH_HOST_KEY_POLICY` | `accept-new` | `accept-new` (record a host's key on first contact, refuse a changed key), `strict` (only hosts already in the file) or `insecure` (no checking) |
-| `SKILL_WORKSPACE_DIR` | `{DATA_DIR}/workspace` | The one directory `file_list` / `file_read` / `file_write` / `pdf_text` / `csv_query` may use |
+| `SKILL_WORKSPACE_DIR` | `{DATA_DIR}/workspace` | The one directory file-reading skills are confined to: `file_list` / `file_read` / `file_write` / `pdf_text`, `csv_query`, `yaml_query`, `sql_query` (SQLite and CSV/TSV/JSONL files), `calendar_ics` (.ics files) and `openapi` (relative spec paths) |
 | `SKILL_WORKSPACE_MAX_MB` | `100` | Total size the workspace may grow to through `file_write` |
 | `SKILL_STATE_DB` | `{DATA_DIR}/skills_state.sqlite3` | SQLite file for `uptime_check` history and the `todo` list |
 | `SKILL_SSLLABS_EMAIL` | — | Registered e-mail for the SSL Labs v4 API; unset uses the anonymous v3 API |
@@ -1181,7 +1194,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `SKILL_IMAP_USER` / `SKILL_IMAP_PASSWORD` | — | Its credentials (an app password); never shown to the model |
 | `SKILL_IMAP_INSECURE_SKIP_VERIFY` | `false` | Accept a self-signed IMAP certificate |
 | `SKILL_SQL_DATABASES` | — | `name=postgres://user:pw@host/db,name2=sqlite:/path/file.db` — databases `sql_query` may read (read-only). Workspace SQLite files need no entry |
-| `SKILL_PROMETHEUS` | — | `name=http://prometheus:9090,name2=https://user:pw@prom.example.com` — servers `prometheus_query` may query (the first is the default). Configured servers are reached even with `SKILL_BLOCK_PRIVATE_NETWORKS` |
+| `SKILL_PROMETHEUS` | — | `name=http://prometheus:9090,name2=https://user:pw@prom.example.com` — servers `prometheus_query` may query (the first is the default). Configured servers are reached even with `SKILL_ALLOW_PRIVATE_NETWORKS=false` |
 | `SKILL_PROMETHEUS_TOKEN` | — | Bearer token sent to Prometheus servers without `user:pass@` in their URL |
 | `SKILL_OPENAPI` | — | `name=https://api.example.com/openapi.json,name2=specs/billing.yaml` — APIs the `openapi` skill may call: a spec URL, an absolute path, or a workspace path (JSON or YAML) |
 | `SKILL_OPENAPI_<NAME>_AUTH` | — | Credentials for one API (`<NAME>` upper-cased, non-alphanumerics → `_`): `Bearer xyz` / `Basic …` (sent as `Authorization`) or `Header-Name: value` |

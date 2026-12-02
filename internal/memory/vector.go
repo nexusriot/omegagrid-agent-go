@@ -106,6 +106,19 @@ func (v *vectorStore) loadDim() int {
 	return rec.Dim
 }
 
+// checkDimLocked refuses an embedding whose width differs from the vectors
+// already stored. chromem compares vectors by dot product and fails every
+// query once a collection holds mixed widths, so a changed EMBED_PROVIDER or
+// embedding model would otherwise brick search, list, purge and export for
+// the whole store. An empty collection may adopt any width.
+func (v *vectorStore) checkDimLocked(n int) error {
+	if v.dim <= 0 || n == v.dim || v.col.Count() == 0 {
+		return nil
+	}
+	return fmt.Errorf("embedding width %d does not match the %d stored vectors' width %d; "+
+		"the embedding model changed — switch it back, or export and re-import the memories", n, v.col.Count(), v.dim)
+}
+
 // noteDimLocked records the embedding width the first time it is seen.
 func (v *vectorStore) noteDimLocked(n int) {
 	if n <= 0 || v.dim == n {
@@ -216,6 +229,9 @@ func (v *vectorStore) add(text string, meta map[string]any, memoryID string, emb
 			return nil, fmt.Errorf("embed: %w", err)
 		}
 		emb = e
+		if err := v.checkDimLocked(len(emb)); err != nil {
+			return nil, err
+		}
 		v.noteDimLocked(len(emb))
 		if err := v.rebuildIndexLocked(); err != nil {
 			log.Printf("memory: dedup index rebuild failed: %v", err)
@@ -233,6 +249,9 @@ func (v *vectorStore) add(text string, meta map[string]any, memoryID string, emb
 			return nil, fmt.Errorf("embed: %w", err)
 		}
 		emb = e
+	}
+	if err := v.checkDimLocked(len(emb)); err != nil {
+		return nil, err
 	}
 	v.noteDimLocked(len(emb))
 
@@ -585,6 +604,9 @@ func (v *vectorStore) update(id string, text *string, meta map[string]any) (*Mem
 	if newText != doc.Content {
 		if emb, err = v.embedClient.embed(newText); err != nil {
 			return nil, fmt.Errorf("embed: %w", err)
+		}
+		if err := v.checkDimLocked(len(emb)); err != nil {
+			return nil, err
 		}
 		v.noteDimLocked(len(emb))
 	}

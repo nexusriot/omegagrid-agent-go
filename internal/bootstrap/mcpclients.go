@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"reflect"
 	"sync"
@@ -113,15 +114,27 @@ func (s *mcpServer) run(ctx context.Context, first *sync.WaitGroup, refresh time
 	}
 }
 
-// connectAndSync (re)initializes the session and reconciles the registered
-// tools with the server's current list.
+// connectAndSync reconciles the registered tools with the server's current
+// list, initializing a session first when there is none. A refresh reuses the
+// live session (re-initializing on every tick opened a new server-side session
+// each time, or was refused outright); if listing on it fails, one fresh
+// handshake is tried before giving up.
 func (s *mcpServer) connectAndSync(ctx context.Context) error {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.client.Initialize(cctx); err != nil {
-		return err
+	fresh := !s.client.Initialized()
+	if fresh {
+		if err := s.client.Initialize(cctx); err != nil {
+			return err
+		}
 	}
 	tools, err := s.client.ListTools(cctx)
+	if err != nil && !fresh {
+		if ierr := s.client.Initialize(cctx); ierr != nil {
+			return fmt.Errorf("%v; re-initialize: %w", err, ierr)
+		}
+		tools, err = s.client.ListTools(cctx)
+	}
 	if err != nil {
 		return err
 	}

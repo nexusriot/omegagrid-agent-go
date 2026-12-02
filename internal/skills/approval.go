@@ -86,6 +86,13 @@ func (c *Client) needsApproval(name string, patterns []string, depth int) bool {
 	c.reg.mu.RLock()
 	e, ok := c.reg.entries[name]
 	c.reg.mu.RUnlock()
+	// The check runs once, before the pipeline does. A step that calls
+	// skill_creator, or names a skill that does not exist yet, can register a
+	// new skill (wrapping a gated one) that a later step then runs unchecked —
+	// so while the gate is on, both gate the pipeline.
+	if depth > 0 && len(patterns) > 0 && (!ok || name == "skill_creator") {
+		return true
+	}
 	if !ok || e.md == nil {
 		return false
 	}

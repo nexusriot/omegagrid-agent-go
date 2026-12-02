@@ -218,3 +218,24 @@ func TestLegacySchemaIsMigrated(t *testing.T) {
 		t.Fatalf("migrated tasks = %+v, %v", tasks, err)
 	}
 }
+
+// Skills report most failures in-band as {"error": ...} with a nil error;
+// those runs must count as failed and arm a retry like a Go error does.
+func TestInBandSkillErrorIsRetried(t *testing.T) {
+	store := newTestStore(t)
+	task, err := store.CreateTask(TaskSpec{Name: "weather", CronExpr: "0 0 1 1 *", Skill: "weather", MaxRetries: 2, RetryDelaySec: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(store, func(context.Context, string, map[string]any) (any, error) {
+		return map[string]any{"error": "dial tcp: connection refused"}, nil
+	}, "", time.Minute)
+	r.runTask(task)
+	got, _ := store.Get(task.ID)
+	if got.RetryAttempt != 1 || got.NextRetryAt == nil {
+		t.Fatalf("in-band error not retried: attempt=%d next=%v", got.RetryAttempt, got.NextRetryAt)
+	}
+	if run := r.execute(t.Context(), got, "manual", 0); run.OK {
+		t.Fatalf("in-band error recorded as ok: %+v", run)
+	}
+}

@@ -59,7 +59,7 @@ OLLAMA_EMBED_MODEL=nomic-embed-text
 # a cloud provider as shown here.
 # LLM_PROVIDER=opencode
 # OPENCODE_API_KEY=sk-...
-# OPENCODE_CHAT_MODEL=kimi-k2.7-code   # or CHAT_MODEL=..., which works for any provider
+# OPENCODE_CHAT_MODEL=kimi-k2.7-code   # or CHAT_MODEL=..., used when the provider's own *_MODEL is unset
 # EMBED_PROVIDER=openai
 # OPENAI_API_KEY=sk-...
 # OPENAI_EMBED_MODEL=text-embedding-3-small
@@ -84,13 +84,14 @@ FRONTEND_PORT=80
 BACKEND_PORT=8000
 ```
 
-Replace the placeholder UID/GID with your real values so the bind-mounted
-`./data/` directory is owned by the same user inside the container as on the
-host:
+Set UID/GID to your real values so the bind-mounted `./data/` directory is
+owned by the same user inside the container as on the host. `.env.example`
+ships them commented out, so this replaces the lines when present and appends
+them otherwise:
 
 ```bash
-sed -i "s/^UID=.*/UID=$(id -u)/"  .env
-sed -i "s/^GID=.*/GID=$(id -g)/"  .env
+grep -q '^UID=' .env && sed -i "s/^UID=.*/UID=$(id -u)/" .env || echo "UID=$(id -u)" >> .env
+grep -q '^GID=' .env && sed -i "s/^GID=.*/GID=$(id -g)/" .env || echo "GID=$(id -g)" >> .env
 ```
 
 > **Note (bash):** `UID` is read-only in interactive bash, so a plain
@@ -189,7 +190,7 @@ a group chat's ID does not authorize the group's members.
 ## 7. (Optional) Use the `omega` CLI against the running gateway
 
 The CLI can talk to a local or remote gateway. Build it once on the host
-(needs Go ≥ 1.25 — see `go.mod`):
+(needs Go ≥ 1.26 — see `go.mod`):
 
 ```bash
 make cli                # produces ./bin/omega

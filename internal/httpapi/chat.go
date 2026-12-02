@@ -79,6 +79,9 @@ func (d *Deps) handleQuery(w http.ResponseWriter, r *http.Request) {
 // handleQueryStream emits server-sent events for the agent loop.  The wire
 // format matches the FastAPI version (`event: <name>\ndata: <json>\n\n`) so
 // the existing telegram bot stream parser keeps working.
+// sseKeepalive is the interval between SSE keepalive comments.
+var sseKeepalive = 15 * time.Second
+
 func (d *Deps) handleQueryStream(w http.ResponseWriter, r *http.Request) {
 	var req queryRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -117,10 +120,20 @@ func (d *Deps) handleQueryStream(w http.ResponseWriter, r *http.Request) {
 		d.Agent.RunStream(ctx, req.toAgentReq(d.Cfg.AgentMaxSteps), events)
 	}()
 
+	// A comment line now and then keeps proxies from cutting a quiet stream:
+	// nothing else is written while a call waits for approval (up to
+	// APPROVAL_TIMEOUT_SEC), and nginx's proxy_read_timeout closing the
+	// upstream cancelled the run. SSE clients ignore comment lines.
+	keepalive := time.NewTicker(sseKeepalive)
+	defer keepalive.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-keepalive.C:
+			fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
 		case ev, ok := <-events:
 			if !ok {
 				return

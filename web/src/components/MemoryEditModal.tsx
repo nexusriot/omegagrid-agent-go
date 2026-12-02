@@ -12,7 +12,7 @@ const READ_ONLY_KEYS = new Set(['hash', 'created_at', 'updated_at', 'namespace',
 
 type Expiry = 'keep' | 'set' | 'never'
 
-const inputBase = 'w-full rounded-xl border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-none'
+const inputBase = 'w-full rounded-xl border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-hidden'
 const inputCls = `${inputBase} border-surface-border focus:border-accent/50`
 const invalidCls = `${inputBase} border-red-800/70 focus:border-red-700`
 
@@ -86,7 +86,7 @@ export default function MemoryEditModal({ hit, onClose, onSaved }: {
   const canSave = text.trim() !== '' && !metaErr && (expiry !== 'set' || days > 0) && !mut.isPending
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
       <div className="w-full max-w-lg max-h-full overflow-y-auto rounded-2xl border border-surface-border bg-surface-raised p-6 shadow-2xl animate-slide-up">
         <div className="flex items-center justify-between mb-5">
           <div className="min-w-0">
@@ -132,7 +132,7 @@ export default function MemoryEditModal({ hit, onClose, onSaved }: {
                         type="number" min={1}
                         value={days}
                         onChange={(e) => { setDays(Math.max(0, Number(e.target.value))); setExpiry('set') }}
-                        className="w-16 rounded-lg border border-surface-border bg-surface px-2 py-1 text-xs text-gray-200 outline-none focus:border-accent/50"
+                        className="w-16 rounded-lg border border-surface-border bg-surface px-2 py-1 text-xs text-gray-200 outline-hidden focus:border-accent/50"
                       />
                       days
                     </>

@@ -231,7 +231,7 @@ export default function Chat() {
               onKeyDown={handleKeyDown}
               placeholder="Message the agent… (Enter to send, Shift+Enter for newline)"
               disabled={stream.isStreaming}
-              className="flex-1 resize-none bg-transparent text-sm text-gray-200 placeholder-gray-600 outline-none disabled:opacity-50 max-h-40"
+              className="flex-1 resize-none bg-transparent text-sm text-gray-200 placeholder-gray-600 outline-hidden disabled:opacity-50 max-h-40"
               style={{ overflowY: 'auto' }}
             />
             {stream.isStreaming ? (

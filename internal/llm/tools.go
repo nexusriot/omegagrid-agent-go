@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -284,4 +285,37 @@ func (o *OpenAIChat) completeResponsesTools(ctx context.Context, messages []Mess
 		calls[i].ID = callID(calls[i], i)
 	}
 	return Completion{Content: text, ToolCalls: calls, ElapsedSec: time.Since(t0).Seconds()}, nil
+}
+
+// ParamSchema renders one loosely typed tool parameter as a JSON Schema
+// property. Skills declare types like "int", "list" or "dict"; they are mapped
+// onto JSON Schema names, and arrays get an "items" schema because strict
+// validators (OpenAI's function schemas among them) reject an array property
+// without one. Elements are left unconstrained: skills don't declare them.
+func ParamSchema(typ, description string) map[string]any {
+	t := JSONSchemaType(typ)
+	prop := map[string]any{"type": t, "description": description}
+	if t == "array" {
+		prop["items"] = map[string]any{}
+	}
+	return prop
+}
+
+// JSONSchemaType maps the loose type names skills declare onto JSON Schema;
+// anything unrecognised (including "") is a string.
+func JSONSchemaType(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "number", "float", "double":
+		return "number"
+	case "integer", "int":
+		return "integer"
+	case "boolean", "bool":
+		return "boolean"
+	case "object", "dict", "map":
+		return "object"
+	case "array", "list":
+		return "array"
+	default:
+		return "string"
+	}
 }

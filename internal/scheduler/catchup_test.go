@@ -172,3 +172,103 @@ func isValidUTF8(s string) bool {
 	}
 	return true
 }
+
+// A slot that fell inside a restart used to be dropped: a new process only
+// looked at the current minute. It now resumes from the persisted heartbeat.
+func TestTickCatchesUpAcrossRestart(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	slot := now.Add(-2 * time.Minute)
+	expr := slot.Format("4 15 2 1") + " *"
+	task, err := store.CreateTask(TaskSpec{Name: "reminder", CronExpr: expr, Skill: "x", OneShot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := float64(now.Add(-time.Hour).Unix())
+	if _, err := store.db.Exec(`UPDATE scheduled_tasks SET created_at = ? WHERE id = ?`, created, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The previous process last swept the minute before the slot.
+	if err := store.SetHeartbeat(slot.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ran := 0
+	r := NewRunner(store, func(context.Context, string, map[string]any) (any, error) { ran++; return "ok", nil }, "", time.Minute)
+	r.tick()
+	if ran != 1 {
+		t.Fatalf("missed slot ran %d times, want 1", ran)
+	}
+	if hb, _ := store.Heartbeat(); hb.Before(now) {
+		t.Fatalf("heartbeat = %v, want %v", hb, now)
+	}
+	// A second new process sweeps nothing new.
+	r2 := NewRunner(store, func(context.Context, string, map[string]any) (any, error) { ran++; return "ok", nil }, "", time.Minute)
+	r2.tick()
+	if ran != 1 {
+		t.Fatalf("slot ran again after another restart (%d)", ran)
+	}
+}
+
+// Catch-up must not fire a task for a minute before it was created.
+func TestTickCatchupSkipsSlotsBeforeCreation(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	slot := now.Add(-2 * time.Minute)
+	if _, err := store.CreateTask(TaskSpec{Name: "new", CronExpr: slot.Format("4 15 2 1") + " *", Skill: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SetHeartbeat(slot.Add(-time.Minute))
+	ran := 0
+	NewRunner(store, func(context.Context, string, map[string]any) (any, error) { ran++; return "ok", nil }, "", time.Minute).tick()
+	if ran != 0 {
+		t.Fatalf("task fired for a slot before it existed")
+	}
+}
+
+// Spring forward (2026-03-08, New York: 02:00 EST → 03:00 EDT): a fixed-time
+// job at 02:30 runs at the first minute after the jump; wildcard jobs and
+// other fixed times are unaffected.
+func TestDSTSpringForwardRunsSkippedFixedTime(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	afterJump := minuteAt(t, "2026-03-08 07:00") // 03:00 EDT
+	for expr, want := range map[string]bool{
+		"30 2 * * *":   true,
+		"0,45 2 8 3 *": true,
+		"30 3 * * *":   false,
+		"*/30 2 * * *": false, // wildcard minute: elapsed time, no catch-up
+		"30 2 * * 1":   false, // the skipped day is a Sunday
+		"30 2 9 3 *":   false,
+	} {
+		if _, got := latestMatchIn(expr, []time.Time{afterJump}, ny); got != want {
+			t.Errorf("%q at the jump: got %v, want %v", expr, got, want)
+		}
+	}
+	// Away from the jump nothing extra matches.
+	if _, got := latestMatchIn("30 2 * * *", []time.Time{minuteAt(t, "2026-03-09 07:00")}, ny); got {
+		t.Error("matched on an ordinary day")
+	}
+}
+
+// Fall back (2026-11-01, New York: 02:00 EDT → 01:00 EST): 01:30 occurs twice;
+// a fixed-time job runs at the first one only.
+func TestDSTFallBackRunsFixedTimeOnce(t *testing.T) {
+	first := float64(minuteAt(t, "2026-11-01 05:30").Unix()) // 01:30 EDT
+	second := minuteAt(t, "2026-11-01 06:30")                // 01:30 EST
+	task := &Task{CronExpr: "30 1 * * *", Timezone: "America/New_York", LastRunAt: &first}
+	if _, err := time.LoadLocation(task.Timezone); err != nil {
+		t.Skip(err)
+	}
+	if !repeatsWallMinute(task, second) {
+		t.Fatal("fixed-time job ran again at the repeated 01:30")
+	}
+	if repeatsWallMinute(task, minuteAt(t, "2026-11-02 06:30")) {
+		t.Fatal("next day's run suppressed")
+	}
+	wild := &Task{CronExpr: "*/30 * * * *", Timezone: "America/New_York", LastRunAt: &first}
+	if repeatsWallMinute(wild, second) {
+		t.Fatal("wildcard job suppressed; it follows elapsed time")
+	}
+}

@@ -30,6 +30,7 @@ type Store interface {
 	SearchMemoryIn(query string, k int, namespaces []string) (*memory.SearchResult, error)
 	ListMemoriesFilter(f memory.ListFilter, limit, offset int) ([]memory.MemoryHit, int, error)
 	DeleteMemory(id string) (bool, error)
+	UpdateMemory(id string, text *string, meta map[string]any) (*memory.MemoryHit, error)
 }
 
 // Skill saves and finds bookmarks.
@@ -138,14 +139,14 @@ func (s *Skill) add(ctx context.Context, args map[string]any) any {
 		tags[i] = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
 	}
 
-	// One memory per URL: re-adding replaces the old entry.
-	replaced := 0
+	// One memory per URL: re-adding replaces the old entry. Found here,
+	// replaced below only once the new version is stored — deleting first
+	// lost the bookmark whenever the store then failed (embeddings down).
+	var oldIDs []string
 	if all, err := s.all(); err == nil {
 		for _, h := range all {
 			if meta(h, "url") == u {
-				if ok, _ := s.Store.DeleteMemory(h.ID); ok {
-					replaced++
-				}
+				oldIDs = append(oldIDs, h.ID)
 			}
 		}
 	}
@@ -173,9 +174,40 @@ func (s *Skill) add(ctx context.Context, args map[string]any) any {
 	if len(tags) > 0 {
 		md["tags"] = "," + strings.Join(tags, ",") + ","
 	}
-	res, err := s.Store.AddMemoryOpts(strings.TrimSpace(b.String()), md, memory.AddOptions{TTL: -1})
-	if err != nil {
-		return map[string]any{"error": "store bookmark: " + err.Error()}
+	text := strings.TrimSpace(b.String())
+	var res *memory.AddResult
+	replaced := 0
+	if len(oldIDs) > 0 {
+		// Rewrite the existing entry in place: it is re-embedded before
+		// anything changes, so a failure leaves the old bookmark intact, and
+		// dedup cannot skip the new version as a near-copy of the old one.
+		if len(tags) == 0 {
+			md["tags"] = nil // drop tags the old version had
+		}
+		hit, err := s.Store.UpdateMemory(oldIDs[0], &text, md)
+		if err != nil {
+			return map[string]any{"error": "store bookmark: " + err.Error()}
+		}
+		if hit != nil {
+			res = &memory.AddResult{MemoryID: hit.ID}
+			replaced = 1
+			for _, id := range oldIDs[1:] { // older duplicates of the URL
+				if ok, _ := s.Store.DeleteMemory(id); ok {
+					replaced++
+				}
+			}
+		}
+		delete(md, "tags")
+		if len(tags) > 0 {
+			md["tags"] = "," + strings.Join(tags, ",") + ","
+		}
+	}
+	if res == nil {
+		var err error
+		res, err = s.Store.AddMemoryOpts(text, md, memory.AddOptions{TTL: -1})
+		if err != nil {
+			return map[string]any{"error": "store bookmark: " + err.Error()}
+		}
 	}
 	out := map[string]any{"saved": !res.Skipped, "url": u, "title": title, "memory_id": res.MemoryID}
 	if res.Skipped {

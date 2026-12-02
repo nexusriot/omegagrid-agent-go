@@ -389,3 +389,42 @@ func TestOpenAPISwagger2(t *testing.T) {
 		t.Fatal("non-OpenAPI document accepted")
 	}
 }
+
+// openapi's client dials through the SSRF guard and keeps redirects on the
+// same host, where a custom auth header (X-API-Key) is not stripped.
+func TestOpenAPIClientGuardAndRedirects(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("cross-host redirect followed, got %q", r.Header.Get("X-API-Key"))
+	}))
+	defer other.Close()
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/same" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.URL.Path == "/hop" {
+			http.Redirect(w, r, "/same", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, otherURL+"/steal", http.StatusFound)
+	}))
+	defer api.Close()
+
+	cl := OpenAPIConfig{}.httpClient()
+	resp, err := cl.Get(api.URL + "/hop")
+	if err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("same-host redirect: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	req, _ := http.NewRequest(http.MethodGet, api.URL+"/away", nil)
+	req.Header.Set("X-API-Key", "secret")
+	if resp, err := cl.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("cross-host redirect was followed")
+	}
+	if resp, err := cl.Get("http://169.254.169.254/latest/meta-data/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("metadata address was dialled")
+	}
+}

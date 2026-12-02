@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nexusriot/omegagrid-agent-go/internal/skills/netguard"
 )
 
 // openapi turns any configured OpenAPI (3.x or Swagger 2.0) spec into
@@ -145,6 +148,24 @@ func (c OpenAPIConfig) spec(ctx context.Context, api string) (*apiSpec, error) {
 	return s, nil
 }
 
+// httpClient dials through the SSRF guard — the server URL may come from a
+// spec in the workspace, which the model can rewrite — and follows redirects
+// only within the same host: Go drops Authorization and Cookie on a
+// cross-host hop but not a custom auth header such as X-API-Key.
+func (c OpenAPIConfig) httpClient() *http.Client {
+	cl := netguard.Client(c.timeout())
+	cl.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			return fmt.Errorf("refusing cross-host redirect to %s", req.URL.Host)
+		}
+		return nil
+	}
+	return cl
+}
+
 func (c OpenAPIConfig) readSpec(ctx context.Context, src string) ([]byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
@@ -152,7 +173,7 @@ func (c OpenAPIConfig) readSpec(ctx context.Context, src string) ([]byte, error)
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/json, application/yaml;q=0.9, */*;q=0.5")
-		resp, err := (&http.Client{Timeout: c.timeout()}).Do(req)
+		resp, err := c.httpClient().Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -782,7 +803,7 @@ func (c OpenAPIConfig) call(ctx context.Context, api string, s *apiSpec, op *api
 		}
 	}
 	t0 := time.Now()
-	resp, err := (&http.Client{Timeout: c.timeout()}).Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return map[string]any{"error": err.Error(), "operation": op.ID}, nil
 	}

@@ -92,7 +92,7 @@ export default function ApprovalsView() {
               <summary className="flex cursor-pointer list-none items-center gap-3 text-xs">
                 {a.approved ? <ShieldCheck size={14} className="shrink-0 text-emerald-400" /> : <ShieldX size={14} className="shrink-0 text-red-400" />}
                 <code className="w-36 shrink-0 truncate text-indigo-300">{a.tool}</code>
-                <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
+                <span className="shrink-0 rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
                   {a.by}{a.scope === 'session' ? ' · session' : ''}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-gray-500">{a.reason || a.why || ''}</span>

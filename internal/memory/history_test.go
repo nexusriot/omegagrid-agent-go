@@ -2,6 +2,7 @@ package memory
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -300,4 +301,28 @@ func TestListInvocations_FilterBySkill(t *testing.T) {
 		t.Errorf("expected 2 records for 'alpha', got %d", total)
 	}
 	_ = recs
+}
+
+// Search folds case with Unicode rules and matches the text as written, not
+// its JSON encoding (where & < > are escaped).
+func TestHistorySearchUnicodeAndEscapedText(t *testing.T) {
+	h := openTestDB(t)
+	sid, err := h.createSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"Привет, как дела", "Budget for R&D <draft>", "ȺȺȺ x ȺȺȺ " + strings.Repeat("pad ", 100) + "needle"} {
+		if err := h.addMessage(sid, "user", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]int{"привет": 1, "ПРИВЕТ": 1, "r&d": 1, "<draft>": 1, "needle": 1, "ⱥⱥⱥ": 1} {
+		hits, err := h.searchMessages(q, 10, 0)
+		if err != nil || len(hits) != want {
+			t.Errorf("searchMessages(%q) = %d hits, %v; want %d", q, len(hits), err, want)
+		}
+	}
+	if s, err := h.searchSessions(10, "Привет"); err != nil || len(s) != 1 {
+		t.Errorf("searchSessions = %v, %v", s, err)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newWorkspaceDB(t *testing.T) string {
@@ -133,3 +134,75 @@ func TestYamlQuery(t *testing.T) {
 }
 
 func fmtAny(v any) string { return fmt.Sprint(v) }
+
+// A statement smuggled after a comment, or behind a quote inside a comment,
+// used to pass the one-statement check — and SQLite runs every statement in
+// the string, so ATTACH reached files outside the workspace (mode=ro does not
+// carry over to attached databases).
+func TestSqlQueryRefusesSmuggledStatements(t *testing.T) {
+	dir := newWorkspaceDB(t)
+	outside := filepath.Join(t.TempDir(), "escaped.db")
+	exec := SqlQueryContext(SqlConfig{Workspace: WorkspaceConfig{Dir: dir}})
+	for _, q := range []string{
+		"PRAGMA query_only(0); --x\nATTACH DATABASE '" + outside + "' AS x; CREATE TABLE x.pwn(a); SELECT 1",
+		"SELECT 1; --x\nATTACH '" + outside + "' AS o; SELECT 1",
+		"SELECT 1 -- it's\n; ATTACH '" + outside + "' AS o",
+		"SELECT 1 /* ; */; SELECT 2",
+		"SELECT 1;;",
+		"PRAGMA query_only(0)",
+		"PRAGMA main.writable_schema(1)",
+		"ATTACH '" + outside + "' AS o",
+	} {
+		m := run(t, exec, map[string]any{"database": "app.db", "query": q})
+		if m["error"] == nil {
+			t.Errorf("%q was not refused: %v", q, m)
+		}
+	}
+	if fi, _ := filepath.Glob(outside); len(fi) > 0 {
+		t.Fatalf("a file was created outside the workspace: %s", outside)
+	}
+	// Legitimate shapes still work.
+	for _, q := range []string{
+		"SELECT name FROM users WHERE name = 'cy; drop'",
+		"SELECT 1; -- trailing comment",
+		"SELECT \"name\" FROM [users] /* c */ ;",
+		"PRAGMA table_info(users)",
+		"PRAGMA user_version",
+	} {
+		m := run(t, exec, map[string]any{"database": "app.db", "query": q})
+		if m["error"] != nil {
+			t.Errorf("%q was refused: %v", q, m)
+		}
+	}
+}
+
+// Even a statement that reaches SQLite cannot attach another file.
+func TestForbidSQLiteAttach(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := forbidSQLiteAttach(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ATTACH '" + filepath.Join(t.TempDir(), "x.db") + "' AS x"); err == nil {
+		t.Fatal("ATTACH succeeded")
+	}
+}
+
+// Large, close values made the tick step smaller than the float spacing, so
+// "v += step" stopped advancing and the render spun forever.
+func TestChartRenderCloseLargeValuesReturns(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = ChartRender()(map[string]any{"type": "line", "labels": []any{"a", "b"}, "values": []any{1e16, 10000000000000002.0}})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("chart_render did not return")
+	}
+}

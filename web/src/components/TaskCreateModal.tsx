@@ -10,7 +10,7 @@ import {
 
 type Mode = 'skill' | 'agent'
 
-const inputBase = 'w-full rounded-xl border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-none'
+const inputBase = 'w-full rounded-xl border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-hidden'
 const inputCls = `${inputBase} border-surface-border focus:border-accent/50`
 const invalidCls = `${inputBase} border-red-800/70 focus:border-red-700`
 const labelCls = 'mb-1 block text-xs text-gray-500'
@@ -110,7 +110,7 @@ export default function TaskCreateModal({ onClose }: { onClose: () => void }) {
   )
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm p-4 sm:pt-10">
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs p-4 sm:pt-10">
       <div className="w-full max-w-md max-h-full overflow-y-auto rounded-2xl border border-surface-border bg-surface-raised p-6 shadow-2xl animate-slide-up">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-sm font-semibold text-gray-200">New scheduled task</h2>

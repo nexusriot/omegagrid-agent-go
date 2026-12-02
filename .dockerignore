@@ -7,6 +7,8 @@
 .gitignore
 .idea/
 .vscode/
+.claude/
+.serena/
 
 # Runtime state — SQLite DBs, chromem-go vectors, dynamic skills (never build with it)
 data/
@@ -27,16 +29,17 @@ build/
 /mockllm
 
 # Test / coverage artifacts and CI config
-*.out
-coverage.*
-*.prof
+**/*.out
+**/coverage.*
+**/*.prof
 .github/
 
 # Frontend deps & build output (the frontend image runs `npm ci` + `npm run build` fresh)
 web/node_modules/
 web/dist/
-*.tsbuildinfo
+**/*.tsbuildinfo
 
-# Docs / assets not needed at build time (no //go:embed in this project)
+# Docs / assets not needed at build time. Root-level only: internal/skills/examples/*.md
+# are compiled in with //go:embed, so a `**/*.md` pattern would break the build.
 *.md
 b-claw-go.png

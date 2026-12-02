@@ -185,6 +185,9 @@ func (s *Service) needsApproval(name string, entry Skill, args map[string]any) b
 	if entry.Schema.RequiresApproval {
 		return true
 	}
+	if entry.NeedsApproval != nil && entry.NeedsApproval(args) {
+		return true
+	}
 	// Native skills are not in the registry, so the registry's pattern list
 	// has not annotated their schema; argument-dependent skills (openapi)
 	// decide per call.

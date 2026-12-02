@@ -14,7 +14,27 @@ import (
 	"unicode/utf8"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // "pgx" database/sql driver
+	"modernc.org/sqlite"
 )
+
+// sqliteLimitAttached is SQLITE_LIMIT_ATTACHED.
+const sqliteLimitAttached = 7
+
+// forbidSQLiteAttach sets the attached-database limit of db's single
+// connection to 0, so ATTACH fails whatever reaches the database. Read-only
+// mode (mode=ro, query_only) does not extend to an attached file: one that
+// slipped past checkReadOnlySQL could read or write any SQLite file the
+// gateway can reach. db must have MaxOpenConns(1) so the limit sticks to the
+// connection every later query uses.
+func forbidSQLiteAttach(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = sqlite.Limit(conn, sqliteLimitAttached, 0)
+	return err
+}
 
 func SqlQuerySchema() Skill {
 	return Skill{Name: "sql_query", Description: "Run a READ-ONLY SQL query (SELECT / WITH / EXPLAIN / SHOW) against a configured database " +
@@ -60,36 +80,168 @@ func checkReadOnlySQL(q string, sqlite bool) error {
 	if !sqlReadVerbs[verb] || (verb == "pragma" && !sqlite) {
 		return fmt.Errorf("only read-only statements are allowed (SELECT, WITH, EXPLAIN, SHOW, VALUES), not %s", strings.ToUpper(verb))
 	}
-	if verb == "pragma" && strings.Contains(q, "=") {
-		return fmt.Errorf("PRAGMA assignments are not allowed")
-	}
-	// One statement only: a ";" followed by anything but whitespace/comments.
-	if i := strings.Index(stripSQLStrings(q), ";"); i >= 0 {
-		rest := strings.TrimSpace(stripSQLStrings(q)[i+1:])
-		if rest != "" && !strings.HasPrefix(rest, "--") {
-			return fmt.Errorf("only one statement per call")
+	if verb == "pragma" {
+		if err := checkReadOnlyPragma(q); err != nil {
+			return err
 		}
+	}
+	// One statement only. SQLite runs every statement in the string, so
+	// anything but comments and whitespace after the first ";" — found
+	// outside strings, quoted identifiers and comments — is refused.
+	if extraSQLStatement(q) {
+		return fmt.Errorf("only one statement per call")
 	}
 	return nil
 }
 
-// stripSQLStrings blanks out '…' and "…" literals so a ';' inside one does
-// not count as a statement separator.
-func stripSQLStrings(q string) string {
-	b := []byte(q)
-	var quote byte
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		switch {
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote = c
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote != 0:
-			b[i] = ' '
+// sqlPragmaRE splits "PRAGMA [schema.]name [= value | (value)]".
+var sqlPragmaRE = regexp.MustCompile(`(?is)^\s*pragma\s+(?:[a-z_][a-z0-9_]*\s*\.\s*)?([a-z_][a-z0-9_]*)\s*(.*?)\s*;?\s*$`)
+
+// sqlPragmaArgOK are the pragmas whose argument names an object to describe
+// rather than a setting to change. Any other pragma may only be read: with an
+// argument, "PRAGMA query_only(0)" or "PRAGMA writable_schema(1)" is an
+// assignment in function-call form.
+var sqlPragmaArgOK = map[string]bool{
+	"table_info": true, "table_xinfo": true, "table_list": true, "index_list": true,
+	"index_info": true, "index_xinfo": true, "foreign_key_list": true, "foreign_key_check": true,
+	"integrity_check": true, "quick_check": true,
+}
+
+func checkReadOnlyPragma(q string) error {
+	m := sqlPragmaRE.FindStringSubmatch(stripSQLComments(q))
+	if m == nil {
+		return fmt.Errorf("could not read the PRAGMA statement")
+	}
+	name, arg := strings.ToLower(m[1]), strings.TrimSpace(m[2])
+	if arg == "" {
+		return nil
+	}
+	if strings.HasPrefix(arg, "=") {
+		return fmt.Errorf("PRAGMA assignments are not allowed")
+	}
+	if !sqlPragmaArgOK[name] {
+		return fmt.Errorf("PRAGMA %s with an argument is not allowed (it changes a setting)", name)
+	}
+	return nil
+}
+
+type sqlSegKind int
+
+const (
+	sqlCode    sqlSegKind = iota // plain SQL text
+	sqlQuoted                    // '…' string, "…" / `…` / […] identifier
+	sqlComment                   // -- … or /* … */
+)
+
+// sqlSegments splits q into plain code, quoted text and comments, so that
+// statement separators and keywords are only looked for in code. An
+// unterminated quote or comment runs to the end of q.
+func sqlSegments(q string) []struct {
+	kind sqlSegKind
+	text string
+} {
+	var out []struct {
+		kind sqlSegKind
+		text string
+	}
+	add := func(k sqlSegKind, t string) {
+		if t != "" {
+			out = append(out, struct {
+				kind sqlSegKind
+				text string
+			}{k, t})
 		}
 	}
-	return string(b)
+	start := 0
+	for i := 0; i < len(q); {
+		c := q[i]
+		end, kind := -1, sqlCode
+		switch {
+		case c == '\'' || c == '"' || c == '`':
+			kind, end = sqlQuoted, len(q)
+			for j := i + 1; j < len(q); j++ {
+				if q[j] == c {
+					if j+1 < len(q) && q[j+1] == c { // doubled quote escapes itself
+						j++
+						continue
+					}
+					end = j + 1
+					break
+				}
+			}
+		case c == '[':
+			kind, end = sqlQuoted, len(q)
+			if j := strings.IndexByte(q[i:], ']'); j >= 0 {
+				end = i + j + 1
+			}
+		case c == '-' && i+1 < len(q) && q[i+1] == '-':
+			kind, end = sqlComment, len(q)
+			if j := strings.IndexByte(q[i:], '\n'); j >= 0 {
+				end = i + j + 1
+			}
+		case c == '/' && i+1 < len(q) && q[i+1] == '*':
+			kind, end = sqlComment, len(q)
+			if j := strings.Index(q[i+2:], "*/"); j >= 0 {
+				end = i + 2 + j + 2
+			}
+		}
+		if end < 0 {
+			i++
+			continue
+		}
+		add(sqlCode, q[start:i])
+		add(kind, q[i:end])
+		i, start = end, end
+	}
+	add(sqlCode, q[start:])
+	return out
+}
+
+// extraSQLStatement reports whether q holds anything but comments and
+// whitespace after its first top-level ";".
+func extraSQLStatement(q string) bool {
+	seenSemi := false
+	for _, seg := range sqlSegments(q) {
+		switch seg.kind {
+		case sqlComment:
+			continue
+		case sqlQuoted:
+			if seenSemi {
+				return true
+			}
+			continue
+		}
+		for k := 0; k < len(seg.text); k++ {
+			c := seg.text[k]
+			switch {
+			case c == ';':
+				if seenSemi {
+					return true // ";;" is an empty second statement; refuse anyway
+				}
+				seenSemi = true
+			case seenSemi && !isSQLSpace(c):
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stripSQLComments replaces every comment with a space.
+func stripSQLComments(q string) string {
+	var b strings.Builder
+	for _, seg := range sqlSegments(q) {
+		if seg.kind == sqlComment {
+			b.WriteByte(' ')
+		} else {
+			b.WriteString(seg.text)
+		}
+	}
+	return b.String()
+}
+
+func isSQLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
 }
 
 type sqlTarget struct {
@@ -253,6 +405,11 @@ func runReadOnly(ctx context.Context, t sqlTarget, query string, limit int, time
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	if t.driver == "sqlite" {
+		if err := forbidSQLiteAttach(ctx, db); err != nil {
+			return nil, nil, false, fmt.Errorf("connect: %w", err)
+		}
+	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("connect: %w", err)

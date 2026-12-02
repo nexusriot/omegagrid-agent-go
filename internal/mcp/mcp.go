@@ -14,6 +14,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
 )
 
 // ProtocolVersion is the MCP revision this implementation speaks. The server
@@ -99,11 +101,7 @@ func jsonSchema(params map[string]Param) map[string]any {
 	props := make(map[string]any, len(params))
 	var required []string
 	for name, p := range params {
-		typ := p.Type
-		if typ == "" {
-			typ = "string"
-		}
-		props[name] = map[string]any{"type": typ, "description": p.Description}
+		props[name] = llm.ParamSchema(p.Type, p.Description)
 		if p.Required {
 			required = append(required, name)
 		}

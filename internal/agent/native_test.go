@@ -183,9 +183,15 @@ func TestEnvelopeFromCompletion(t *testing.T) {
 		{llm.Completion{Content: "plain words"}, "final", "plain words"},
 		{llm.Completion{Content: `{"type":"tool_call","tool":"t","args":{}}`}, "tool_call", ""},
 		{llm.Completion{Content: "ignored", ToolCalls: []llm.ToolCall{{ID: "x", Name: "t"}}}, "tool_call", ""},
+		// A known tool name as the type is a repairable envelope.
+		{llm.Completion{Content: `{"type":"t","x":1}`}, "t", ""},
+		// Prose embedding arbitrary JSON with a "type" key is an answer.
+		{llm.Completion{Content: "Here is a schema: ```json\n{\"type\":\"object\",\"properties\":{}}\n```"}, "final", ""},
+		{llm.Completion{Content: `{"type":"Feature","geometry":null}`}, "final", `{"type":"Feature","geometry":null}`},
 	}
+	known := map[string]bool{"t": true}
 	for _, c := range cases {
-		data, _ := envelopeFromCompletion(c.in)
+		data, _ := envelopeFromCompletion(c.in, known)
 		if data["type"] != c.wantType {
 			t.Errorf("%+v → %v", c.in, data)
 		}
@@ -193,7 +199,7 @@ func TestEnvelopeFromCompletion(t *testing.T) {
 			t.Errorf("answer = %v", data["answer"])
 		}
 	}
-	if data, _ := envelopeFromCompletion(llm.Completion{Content: "  "}); data != nil {
+	if data, _ := envelopeFromCompletion(llm.Completion{Content: "  "}, known); data != nil {
 		t.Errorf("empty reply → %v, want nil (unparseable)", data)
 	}
 }

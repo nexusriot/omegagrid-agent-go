@@ -92,3 +92,38 @@ func TestHtmlToMarkdown(t *testing.T) {
 		}
 	}
 }
+
+// Semicolon CSVs use the decimal comma; stripping every comma read "1,5" as 15.
+func TestCsvQueryDecimalComma(t *testing.T) {
+	w := WorkspaceConfig{}
+	euro := "item;amount\na;1,5\nb;2,25\nc;1.000,5\n"
+	m := runExec(t, CsvQuery(w), map[string]any{"csv": euro, "aggregate": "sum:amount"})
+	if g := m["groups"].([]map[string]any); g[0]["sum:amount"] != 1004.25 {
+		t.Fatalf("sum = %v", m)
+	}
+	if m := runExec(t, CsvQuery(w), map[string]any{"csv": euro, "where": "amount > 2"}); m["matched_rows"] != 2 {
+		t.Fatalf("amount > 2: %v", m)
+	}
+	// In a comma file an ungrouped "1,5" is not a number at all.
+	if f, ok := csvNumber("1,5", false); ok {
+		t.Fatalf("1,5 parsed as %v without decComma", f)
+	}
+	if f, _ := csvNumber("1,234,567.5", false); f != 1234567.5 {
+		t.Fatalf("grouped = %v", f)
+	}
+}
+
+// A single where string is split only where the next piece is a condition.
+func TestCsvQueryWhereStringWithCommas(t *testing.T) {
+	w := WorkspaceConfig{}
+	if m := runExec(t, CsvQuery(w), map[string]any{"csv": salesCSV, "where": "amount >= 1,000"}); m["matched_rows"] != 1 {
+		t.Fatalf("amount >= 1,000: %v", m)
+	}
+	data := "city,n\n\"Portland, OR\",1\n\"Portland, ME\",2\n"
+	if m := runExec(t, CsvQuery(w), map[string]any{"csv": data, "where": "city == Portland, OR"}); m["matched_rows"] != 1 {
+		t.Fatalf("city with comma: %v", m)
+	}
+	if m := runExec(t, CsvQuery(w), map[string]any{"csv": salesCSV, "where": "status == open, amount > 100"}); m["matched_rows"] != 3 {
+		t.Fatalf("two conditions: %v", m)
+	}
+}

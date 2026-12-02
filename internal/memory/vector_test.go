@@ -3,6 +3,7 @@ package memory
 import (
 	"fmt"
 	"math/rand/v2"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -248,5 +249,38 @@ func TestCoerceMeta_ConvertsTypes(t *testing.T) {
 	}
 	if _, ok := out["nil"]; ok {
 		t.Error("nil key should be omitted")
+	}
+}
+
+// widthEmbeddings returns unit vectors of a switchable width.
+type widthEmbeddings struct{ dim int }
+
+func (w *widthEmbeddings) embed(text string) ([]float32, error) {
+	v := make([]float32, w.dim)
+	v[len(text)%w.dim] = 1
+	return v, nil
+}
+
+// A changed embedding model must not write vectors of a new width beside the
+// stored ones: chromem then fails every query on the collection.
+func TestAddRefusesEmbeddingWidthChange(t *testing.T) {
+	emb := &widthEmbeddings{dim: 8}
+	vs, err := newVectorStore(filepath.Join(t.TempDir(), "vec"), "c", emb, 0.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vs.add("first memory", nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	emb.dim = 16
+	if _, err := vs.add("second memory, other model", nil, "", nil); err == nil {
+		t.Fatal("a 16-wide vector was stored beside 8-wide ones")
+	}
+	emb.dim = 8
+	if _, err := vs.add("third memory entry", nil, "", nil); err != nil {
+		t.Fatalf("store unusable after the refused add: %v", err)
+	}
+	if hits, err := vs.queryLiveWhere(make([]float32, 8), 5, nil); err != nil || len(hits) != 2 {
+		t.Fatalf("query: %d hits, %v", len(hits), err)
 	}
 }

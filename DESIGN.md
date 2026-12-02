@@ -50,9 +50,10 @@ omegagrid-agent-go/
 │   │   ├── client.go            #   Local-mode bootstrap + remote HTTP client
 │   │   ├── ask.go               #   omega ask  — agent queries with streaming
 │   │   ├── skills.go            #   omega skills list/describe/run
-│   │   ├── memory.go            #   omega memory search/add/list/delete
-│   │   ├── schedule.go          #   omega schedule list/create/delete
-│   │   └── session.go           #   omega session list/export
+│   │   ├── memory.go            #   omega memory search/add/list/delete/edit/namespaces/export/import
+│   │   ├── schedule.go          #   omega schedule list/create/delete/enable/disable/run/history
+│   │   ├── session.go           #   omega session list/export
+│   │   └── approval.go          #   Interactive approval prompt (local mode)
 │   ├── telegram-bot/main.go     # Telegram bot entry point
 │   └── migrate-vector/          # One-shot ChromaDB → chromem-go migration
 │       ├── main.go              #   Go importer (reads JSONL → writes chromem-go)
@@ -76,11 +77,12 @@ omegagrid-agent-go/
 │   │   ├── server.go            #   router, CORS, middleware
 │   │   ├── chat.go              #   POST /api/query, /api/query/stream
 │   │   ├── health.go            #   GET /health
-│   │   ├── history.go           #   sessions list/search/rename/delete, messages, usage stats
+│   │   ├── history.go           #   sessions new/list/search/rename/delete, messages, usage stats
 │   │   ├── memory.go            #   memory add/search/list/get/update/delete, namespaces, export/import
 │   │   ├── scheduler.go         #   scheduler task CRUD, run-now, run history
 │   │   ├── skills.go            #   skills list, playground invoke, markdown source get/validate/save/delete
-│   │   ├── audit.go             #   GET /api/invocations, /invocations/{id}, /invocations/{id}/replay
+│   │   ├── audit.go             #   GET /api/invocations, /invocations/{id}; POST /invocations/{id}/replay
+│   │   ├── approvals.go         #   GET /api/approvals[/history|/grants], DELETE /approvals/grants, GET|POST /approvals/{id}
 │   │   └── runs.go              #   GET /api/runs, /runs/{id}, /runs/stats, /tools/rank
 │   ├── mcp/                     # Model Context Protocol (hand-rolled JSON-RPC 2.0, no SDK)
 │   │   ├── mcp.go               #   Shared envelope, Tool/Param types, ToolProvider interface
@@ -123,6 +125,7 @@ omegagrid-agent-go/
 │   │   │   ├── exec_unix.go     #     Process-group kill on cancel, SO_BROADCAST (+ exec_other.go stub)
 │   │   │   ├── qr.go            #     qr_generate
 │   │   │   ├── rss.go           #     rss_fetch
+│   │   │   ├── charset.go       #     decodeCharset (x/text, any WHATWG label) for rss_fetch / imap_search
 │   │   │   ├── notify.go        #     notify (telegram / email / webhook, allowlisted)
 │   │   │   ├── network2.go      #     http_timing, dns_compare, rdap_lookup, smtp_check, wake_on_lan, subnet_sweep
 │   │   │   ├── traceroute*.go   #     traceroute (Linux error-queue implementation + stub)
@@ -144,12 +147,13 @@ omegagrid-agent-go/
 │   │   │   ├── prometheus.go    #     prometheus_query
 │   │   │   └── openapi.go       #     openapi (OpenAPI 3 / Swagger 2 spec → search/describe/call)
 │   │   ├── approval.go          #   APPROVAL_SKILLS patterns, NeedsApproval (pipelines inherit)
-│   │   ├── examples/            #   Bundled example pipelines (go:embed), installed into SKILLS_DIR
+│   │   ├── examples/            #   Bundled example pipelines: examples.go (go:embed) + *.md, installed into SKILLS_DIR
 │   │   ├── markdown/            #   Markdown skill loader + pipeline executor
 │   │   │   └── loader.go        #     YAML frontmatter parser, {{placeholder}} resolution
 │   │   └── netguard/            #   SSRF guard — vets every outbound skill dial after DNS
 │   └── telegram/
 │       ├── agent_client.go      #   Calls gateway /api/query[/stream]
+│       ├── approvals.go         #   Inline-button approvals
 │       ├── auth.go              #   SQLite-backed Telegram user allowlist
 │       └── bot.go               #   Update poller + command handlers
 ├── test/e2e/                    # End-to-end suite — drives a running gateway over HTTP
@@ -157,12 +161,12 @@ omegagrid-agent-go/
 │   └── mockllm/main.go          #   Deterministic Ollama stand-in (chat queue + embeddings)
 ├── web/                         # React frontend (Vite + TypeScript + Tailwind)
 │   ├── package.json
-│   ├── vite.config.ts           #   base: '/ui/', dev proxy → :8000
-│   ├── tailwind.config.ts       #   custom dark palette + animations
+│   ├── test/                    #   node --test suites (cron.test.mjs, stream.test.mjs; load.mjs loader)
+│   ├── vite.config.ts           #   base: '/ui/', React + Tailwind plugins, dev proxy → :8000
 │   └── src/
 │       ├── main.tsx             #   React entry, QueryClient, Toaster
 │       ├── App.tsx              #   BrowserRouter + route table
-│       ├── index.css            #   Tailwind directives + scrollbar + selection
+│       ├── index.css            #   Tailwind import, @theme palette/animations, v3-compat base, scrollbar
 │       ├── api/
 │       │   ├── types.ts         #   TypeScript types matching Go API structs
 │       │   ├── client.ts        #   Typed REST helpers (fetch + json<T>)
@@ -175,6 +179,9 @@ omegagrid-agent-go/
 │       │   ├── SessionList.tsx  #   Session list: search, inline rename, delete, New button
 │       │   ├── ChatBubble.tsx   #   Markdown-rendered message bubbles + copy
 │       │   ├── ToolCard.tsx     #   Collapsible tool call card (args + result)
+│       │   ├── ApprovalCard.tsx #   Approve/deny card for a paused tool call
+│       │   ├── ApprovalsView.tsx #  Pending + past approvals, session grants (Activity tab)
+│       │   ├── RunsView.tsx     #   Agent runs + per-run trace (Activity tab)
 │       │   ├── MemoryEditModal.tsx #  Edit a memory's text, metadata and expiry
 │       │   ├── SkillEditor.tsx  #   Markdown skill editor with live validation
 │       │   ├── TaskCreateModal.tsx #  New scheduler task (skill or prompt, time zone, retries) + cron preview
@@ -190,12 +197,12 @@ omegagrid-agent-go/
 │           ├── Memory.tsx       #   Search, add, namespace filter, edit, delete, export/import
 │           ├── Skills.tsx       #   Skill catalog, playground, markdown skill editor
 │           ├── Scheduler.tsx    #   Tasks: create, enable/disable, run now, history, retries
-│           ├── Activity.tsx     #   Skill invocation audit log + replay
+│           ├── Activity.tsx     #   Tabs: tool-call audit log + replay, agent runs, approvals
 │           └── Health.tsx       #   Gateway status + version, usage panel, auto-refresh
 ├── docker/
-│   ├── frontend.Dockerfile      # node:20-alpine build → nginx:1.27-alpine
-│   ├── gateway.Dockerfile       # golang:1.25-bookworm → distroless (~16 MB)
-│   ├── telegram.Dockerfile      # golang:1.25-bookworm → distroless (~12 MB)
+│   ├── frontend.Dockerfile      # node:26-alpine build → nginx:1.27-alpine
+│   ├── gateway.Dockerfile       # golang:1.27-bookworm → distroless (~16 MB)
+│   ├── telegram.Dockerfile      # golang:1.27-bookworm → distroless (~12 MB)
 │   ├── migrate.Dockerfile       # Three-stage: Python exporter, Go builder, distroless importer
 │   ├── e2e.Dockerfile           # mockllm + the compiled e2e test binary
 │   └── nginx.conf               # SPA fallback + /api proxy + SSE tuning
@@ -230,6 +237,8 @@ All configuration is environment-driven, matching the original `.env` pattern.
 | LLM (opencode) | `OPENCODE_API_KEY` (fallbacks `OPENCODE_GO_API_KEY`, `OPENCODE_ZEN_API_KEY`), `OPENCODE_BASE_URL`, `OPENCODE_CHAT_MODEL`, `OPENCODE_SESSION_ID`, `OPENCODE_TIMEOUT` | —, tier-dependent, tier-dependent, random per process, 120s |
 | Agent | `AGENT_DB`, `AGENT_CONTEXT_TAIL`, `AGENT_MEMORY_HITS`, `AGENT_MAX_STEPS`, `AGENT_PARALLEL_TOOLS`, `AGENT_MAX_PARALLEL`, `AGENT_TOOL_MODE` | `{DATA_DIR}/agent_memory.sqlite3`, 30, 5, 25, false, 4, auto |
 | Auto-memory | `AUTO_MEMORY_EXTRACT`, `AUTO_MEMORY_MAX_FACTS`, `AUTO_MEMORY_MIN_ANSWER_LEN` | false, 5, 80 |
+| Tool retrieval | `AGENT_TOOL_TOP_K`, `AGENT_TOOLS_PINNED` | 12, — |
+| Approvals | `APPROVAL_SKILLS`, `APPROVAL_TIMEOUT_SEC`, `APPROVAL_UNATTENDED`, `APPROVAL_ALLOW`, `APPROVAL_GRANT_TTL_HOURS` | `shell_command,ssh_command,file_write` (`off` disables), 300, deny, —, 12 |
 | Playground | `PLAYGROUND_DISABLED` | false (playground enabled) |
 | CLI | `OMEGA_REMOTE`, `GATEWAY_API_TOKEN` | unset (local mode); set to gateway URL for remote mode; — (sent as bearer token in remote mode) |
 | Vector memory | `AGENT_VECTOR_DIR`, `AGENT_VECTOR_COLLECTION`, `AGENT_DEDUP_DISTANCE`, `MEMORY_DEFAULT_TTL_DAYS` | `{DATA_DIR}/chromem`, `memories`, 0.08, 0 (never expire) |
@@ -240,6 +249,7 @@ All configuration is environment-driven, matching the original `.env` pattern.
 | Shell sandbox | `SKILL_SHELL_SANDBOX`, `SKILL_SHELL_SANDBOX_NETWORK`, `SKILL_SHELL_SANDBOX_WRITABLE` | none, false, — |
 | SSH host keys | `SKILL_SSH_KNOWN_HOSTS`, `SKILL_SSH_HOST_KEY_POLICY` | `{DATA_DIR}/ssh_known_hosts`, accept-new |
 | Workspace / GitHub | `SKILL_WORKSPACE_DIR`, `SKILL_WORKSPACE_MAX_MB`, `SKILL_GITHUB_TOKEN` (fallback `GITHUB_TOKEN`) | `{DATA_DIR}/workspace`, 100, — |
+| Skill integrations | `SKILL_STATE_DB`, `SKILLS_INSTALL_EXAMPLES`, `SKILL_SSLLABS_EMAIL`, `SKILL_CALENDARS`, `SKILL_IMAP_HOST`/`_PORT`/`_USER`/`_PASSWORD`/`_INSECURE_SKIP_VERIFY`, `SKILL_SQL_DATABASES`, `SKILL_PROMETHEUS`, `SKILL_PROMETHEUS_TOKEN`, `SKILL_OPENAPI` (+ `SKILL_OPENAPI_<NAME>_AUTH` / `_BASE_URL`) | `{DATA_DIR}/skills_state.sqlite3`, true, —, —, IMAP port 993 (others —, verify on), —, —, —, — |
 | notify | `NOTIFY_TELEGRAM_CHATS`, `NOTIFY_TELEGRAM_DEFAULT_CHAT`, `NOTIFY_EMAIL_TO`, `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_PORT`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD`, `NOTIFY_SMTP_FROM`, `NOTIFY_WEBHOOKS` | all empty (channels off), port 587 |
 | Audit log | `AUDIT_MAX_BLOB_BYTES` | `65536` (0 = disabled) |
 | MCP | `MCP_SERVER_DISABLED`, `MCP_SERVERS`, `MCP_CONNECT_WAIT_SEC`, `MCP_REFRESH_SEC` | false (server enabled); — (no remote servers); 10; 300 |
@@ -478,8 +488,10 @@ many calls were dropped so it can re-issue them in a later batch.  Without that
 cap a single LLM reply could fan out arbitrarily many concurrent executions —
 port scans, shell commands — regardless of the limit the system prompt states.
 
-Calls in a batch run concurrently up to `AGENT_MAX_PARALLEL` via a
-semaphore-bounded goroutine pool (`Service.executeBatch`).  Results are
+With `AGENT_PARALLEL_TOOLS=true`, calls in a batch run concurrently up to
+`AGENT_MAX_PARALLEL` via a semaphore-bounded goroutine pool
+(`Service.executeBatch`); with it off (the default) a batch is still accepted
+but its calls execute one after another.  Results are
 appended to the LLM context in the order the model emitted them — not in
 completion order — so the LLM's view stays deterministic.  A failure in one
 call does not cancel its siblings; each result is surfaced individually.
@@ -499,7 +511,8 @@ startSession()
   └─ assemble tool table (in-process skills + native skills)
 
 for step = 1..MaxSteps:
-  ├─ call ChatClient.CompleteJSON(messages)
+  ├─ nextMove() — CompleteTools (native mode) or llm.Complete →
+  │     CompleteJSONContext (envelope mode)
   ├─ parse JSON (with auto-recovery for malformed envelopes)
   ├─ normalizeToolCall() — fix LLM mistakes, e.g. tool name in type field
   │
@@ -605,9 +618,11 @@ the callback checks the presser is authorized and the request's
 |---|---|---|
 | `vector_add` | Store a durable fact or preference | `memory.Client.AddMemory()` → in-process vector store |
 | `vector_search` | Semantic search over stored memories | `memory.Client.SearchMemory()` → in-process vector store |
-| `session_search` | Keyword search over earlier conversations (all words must match; the current session is excluded) | `memory.Client.SearchMessages()` → SQLite `LIKE` over user/assistant messages, snippet around the first word |
+| `session_search` | Keyword search over earlier conversations (all words must match; the current session is excluded) | `memory.Client.SearchMessages()` → SQLite `LIKE` over user/assistant message text, Unicode case-folded via the registered `omega_search_text` function; snippet around the first word |
 | `schedule_task` | Create/list/delete/delete_all/enable/disable cron tasks | Native Go via `scheduler.ScheduleTaskSkill` |
 | `web_search` | DuckDuckGo HTML search (no API key); returns title/url/snippet | Native Go via `search.WebSearchSkill` |
+| `bookmark` | Save a web page (title, summary, URL) to vector memory; re-adding a URL updates it in place | Native Go via `bookmark` package |
+| `find_tools` | Meta-tool: searches the full catalogue when tool retrieval offered only the top-K skills | `agent/retrieval.go` |
 
 All registered skills (weather, dns_lookup, shell_command, etc.) are listed
 directly from the in-process `skills.Registry` on each run, so hot-registered
@@ -664,8 +679,10 @@ best-effort.
 | Event type | Payload |
 |---|---|
 | `thinking` | Step number |
-| `tool_call` | Tool name, args, why |
+| `tool_call` | Tool name, args (`{"redacted":true}` for `password_gen` / `jwt_inspect`), why |
 | `tool_result` | Tool name, result text (first 300 bytes; `[redacted]` for `password_gen` / `jwt_inspect`), elapsed seconds |
+| `approval_required` | Tool name, args, why, `approval` (the pending request) — the call is paused until someone decides |
+| `approval_resolved` | Tool name, `approval`, `decision` (`approved`, `by`, `reason`; `by` is `timeout` / `cancelled` when nobody answered) |
 | `final` | Session ID, answer, metadata (`meta.fallback = true` when the answer is a recovery, not a real model answer) |
 | `error` | Error message — the run could not proceed (session creation or LLM transport failure). A model reply the parser cannot use is *not* an error; it arrives as a `final` with `meta.fallback = true` |
 
@@ -716,7 +733,7 @@ messages (id INTEGER PK, session_id FK, ts REAL, role TEXT, content_json TEXT)
 ```
 
 `unwrapContent()` decodes `content_json` before returning:
-- Skips rows where `role = "raw_model_json"`.
+- Skips rows whose `content_json` is a `{"raw_model_json": …}` debug payload (and rows that end up empty).
 - Unwraps single-key `{"content":"..."}` JSON payloads to a plain string.
 
 Public methods:
@@ -794,7 +811,7 @@ Deduplication pipeline:
 addText(text, meta)                       # whole pipeline under v.mu
   ├─ SHA256(text) → hashes[sha] (plain map) → skip if exact duplicate
   ├─ embed(text) via embeddings client
-  ├─ queryClamped(embedding, 1)
+  ├─ queryLiveWhere(embedding, 1, namespace)   # same namespace, expired docs skipped
   │     └─ if (1.0 - similarity) ≤ dedupDistance (0.08) → skip semantic duplicate
   └─ collection.AddDocument(chromem.Document{...})
         └─ hashes[sha] = memoryID
@@ -885,12 +902,16 @@ and `Execute()` API consumed by the agent loop and HTTP handlers.
 ```go
 type Registry struct {
     mu      sync.RWMutex
-    entries map[string]entry   // name → {Skill, Executor}
+    entries  map[string]entry  // name → {schema, executor}
+    reserved map[string]bool   // names owned by built-ins (and skill_creator)
+    argApproval map[string]func(args map[string]any) bool
 }
 ```
 
-`register(name, skill, executor)` — add or replace a skill entry (used for
-hot-registration by `skill_creator`).  `list()` and `execute(name, args)`
+`registerReserved(schema, exec)` registers a built-in and reserves its name;
+`registerMarkdown(skill)` adds or replaces a markdown skill (hot-registration by
+`skill_creator`) but can never take a reserved name; `registerNew(schema, exec)`
+(remote MCP tools) refuses any name already taken.  `list()` and `execute(name, args)`
 hold `mu.RLock` to support concurrent reads during agent loops.
 
 `list()` returns the schemas **sorted by name**. The order is not cosmetic: it
@@ -1079,8 +1100,10 @@ Key implementation notes:
   struct; items from all feeds are merged and sorted newest first. `since`
   takes RFC3339, a date or a duration ago (`parseLongDuration` adds `d` and `w`
   units to `time.ParseDuration`). An undated item is never filtered out — it
-  cannot be shown to be old. Besides UTF-8 the decoder accepts ISO-8859-1 and
-  Windows-1252 (`feedCharsetReader`) rather than pulling in `x/text`.
+  cannot be shown to be old. Feeds in any WHATWG-labelled charset (koi8-r,
+  shift_jis, gbk, …) are decoded by `decodeCharset` (`charset.go`,
+  `x/text/encoding/htmlindex`; ISO-8859-1 is read as windows-1252, as browsers
+  do); an unknown label is refused. `imap_search` uses the same helper.
 
 - **`notify`** — the model chooses among recipients the operator configured,
   never an arbitrary one: Telegram chats in `NOTIFY_TELEGRAM_CHATS` (plus the
@@ -1279,7 +1302,7 @@ Constraints enforced by the loader, the registry and `skill_creator`:
 
 #### Task store (`store.go`)
 
-SQLite table `scheduled_tasks`:
+SQLite tables `scheduled_tasks` (below), `task_runs` and `scheduler_state` (catch-up heartbeat):
 
 ```sql
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -1338,9 +1361,16 @@ func Matches(cronExpr string, dt time.Time) bool
 
 5-field format: `minute hour dayOfMonth month dayOfWeek`, evaluated on the
 wall clock of the task's `timezone` (UTC when empty; `Task.Location()`,
-`latestMatchIn`). Claims stay keyed on UTC instants, so a wall-clock minute
-that repeats at the end of DST fires twice and one skipped at its start never
-fires. The zone database is embedded (`time/tzdata`) so zones resolve in the
+`latestMatchIn`). Claims stay keyed on UTC instants. For fixed-time
+expressions (no `*` in minute or hour) DST follows cronie: a wall-clock minute
+that repeats at the end of DST runs once (`repeatsWallMinute` compares
+`last_run_at`'s wall clock), and one skipped at its start runs at the first
+minute after the jump (`skippedWallMinuteMatches`). Wildcard expressions follow
+elapsed time. The web UI's preview (`nextCronFires` in `web/src/lib/cron.ts`)
+applies the same two rules; `web/test/cron.test.mjs` pins them with the same
+New York dates as `catchup_test.go`. A restarted runner resumes from the persisted sweep heartbeat
+(`scheduler_state`), so slots missed while it was down — up to
+`maxCatchupMinutes` — still run. The zone database is embedded (`time/tzdata`) so zones resolve in the
 distroless image.
 
 | Syntax | Meaning |
@@ -1363,7 +1393,7 @@ not "odd days plus Mondays".  Invalid expressions return `false` (safe default).
 day-of-month that none of the selected months has when day-of-week is
 unrestricted (`0 0 30 2 *`, `0 0 31 4,6,9,11 *`): such a task validated and
 then never fired.  Feb 29 is accepted.  The `cron_schedule` builtin
-(`builtin/eval.go`) and the web UI's "Next:" preview (`Scheduler.tsx`)
+(`builtin/eval.go`) and the web UI's "Next:" preview (`TaskCreateModal.tsx` via `lib/cron.ts`)
 implement the same rules and must be kept in step with `cron.go`.
 
 #### Runner (`runner.go`)
@@ -1482,8 +1512,7 @@ Built on [go-chi/chi v5](https://github.com/go-chi/chi).
 
 1. `middleware.Recoverer` — panic recovery
 2. `middleware.RequestID` — inject unique request ID
-3. `middleware.RealIP` — trust `X-Forwarded-For`
-4. `hostGuard` — DNS-rebinding defence, active only while `GATEWAY_API_TOKEN`
+3. `hostGuard` — DNS-rebinding defence, active only while `GATEWAY_API_TOKEN`
    is empty.  A page on `evil.example` can re-point its own name at
    `127.0.0.1`; its requests then carry `Host: evil.example` and
    `Origin: http://evil.example`, which `originGuard` rightly treats as
@@ -1494,16 +1523,16 @@ Built on [go-chi/chi v5](https://github.com/go-chi/chi).
    `*.localhost`, plus `GATEWAY_ALLOWED_HOSTS`.  Anything else gets 403 on
    every route, reads included.  With a token the guard steps aside: the
    rebinding page cannot read the token.
-5. `corsMiddleware` — no wildcard: CORS headers are sent only for origins in
+4. `corsMiddleware` — no wildcard: CORS headers are sent only for origins in
    `CORS_ALLOWED_ORIGINS` (`*` allows any); empty means same-origin only, which
    is all the nginx-served UI needs.  `OPTIONS` answers 204.
-6. `originGuard` — rejects state-changing requests (anything but
+5. `originGuard` — rejects state-changing requests (anything but
    GET/HEAD/OPTIONS) whose `Origin` header is neither the request's own host nor
    an allowed origin, with 403.  A cross-site form post is a "simple" request
    that skips preflight, so withholding CORS headers alone would not stop it.
    Clients that send no `Origin` (curl, CLI, bot) pass.
-7. `limitBody` — `http.MaxBytesReader` caps every request body at 4 MiB.
-8. `requireToken` — on `/api/*` and `/mcp` only, when `GATEWAY_API_TOKEN` is
+6. `limitBody` — `http.MaxBytesReader` caps every request body at 4 MiB.
+7. `requireToken` — on `/api/*` and `/mcp` only, when `GATEWAY_API_TOKEN` is
    set: constant-time compare of `Authorization: Bearer <token>`, else 401 with
    `WWW-Authenticate`.  `/health` is never gated.
 
@@ -1722,7 +1751,7 @@ runOne(state, batchCall{name, args, why, step})
 |---|---|
 | `GET /api/invocations` | Paginated list with `skill`, `session_id`, `only_errors`, `since`, `until`, `limit`, `offset` query params |
 | `GET /api/invocations/{id}` | Full record including untruncated blobs (up to `AUDIT_MAX_BLOB_BYTES`) |
-| `POST /api/invocations/{id}/replay` | Re-executes the skill via `skills.Client.Execute()` with the original args; writes a new `kind="replay"` row with `replayed_from` set; returns `{replayed_from, skill, result, duration_ms, error}` |
+| `POST /api/invocations/{id}/replay` | Re-executes the skill via `skills.Client.ExecuteContext()` with the original args; writes a new `kind="replay"` row with `replayed_from` set; returns `{replayed_from, skill, result, duration_ms, error}` |
 
 Replay is gated by the same env flags as the underlying skill — `shell_command`
 and `ssh_command` remain disabled unless `SKILL_SHELL_ENABLED` / `SKILL_SSH_ENABLED`
@@ -1731,20 +1760,20 @@ are set.  Replay is not available for built-in agent tools (`vector_add`,
 
 ### 3.11 Web UI (`web/`)
 
-A single-page application built with **Vite + React 18 + TypeScript + Tailwind CSS**.
+A single-page application built with **Vite 8 + React 19 + TypeScript 7 + Tailwind CSS 4** (building it needs Node ^20.19 or ≥ 22.12; Docker and CI use Node 26).
 
 #### Technology stack
 
 | Concern | Library |
 |---|---|
-| Routing | `react-router-dom` v6 (basename `/ui`) |
+| Routing | `react-router` v8, declarative mode (basename `/ui`) |
 | Server state | `@tanstack/react-query` v5 |
 | Client state | `zustand` v5 |
 | Streaming | Native `fetch` + `ReadableStream` SSE parser |
 | Markdown | `react-markdown` + `remark-gfm` |
 | Icons | `lucide-react` |
 | Toasts | `sonner` |
-| Styling | Tailwind CSS v3, custom dark palette |
+| Styling | Tailwind CSS v4 via `@tailwindcss/vite`; custom dark palette in `@theme` (`src/index.css`), plus base rules keeping v3's border, placeholder and button-cursor defaults |
 
 #### Pages
 
@@ -1754,7 +1783,7 @@ A single-page application built with **Vite + React 18 + TypeScript + Tailwind C
 | `/ui/memory` | Memory | Semantic search (configurable k); manual add with namespace and expiry; browse-all list with a namespace filter (`/api/memory/namespaces`); edit modal (`PUT`); delete; JSONL export (authenticated fetch → Blob download) and import |
 | `/ui/skills` | Skills | Collapsible skill cards with full parameter schemas and a `kind` badge; **inline playground panel** with auto-generated form, three-tab result view (Pretty / Raw / Timing), and a "Copy as `tool_call` JSON" button; markdown **skill editor** (`SkillEditor.tsx`) with a 400 ms debounced `/api/skills/validate` pane, Save disabled until valid |
 | `/ui/scheduler` | Scheduler | Task list with enable/disable toggle, delete, **Run now** and a run-history expander (`TaskRunHistory.tsx`); shows time zone, agent badge, retry settings and a pending retry; create modal (`TaskCreateModal.tsx`) for skill or agent tasks with time zone, retries, one-shot and Telegram chat, and a "Next:" preview (`lib/cron.ts`) evaluated in the chosen zone with the server's rules (§3.6), shown as local time + zone time; 30 s auto-refresh |
-| `/ui/activity` | Activity | Skill invocation audit log; filter by skill/session/errors; JSON drawer; Replay button; 10 s auto-refresh |
+| `/ui/activity` | Activity | Three tabs: tool calls (audit log; filter by skill/session/errors; JSON drawer; Replay), Runs (`RunsView.tsx`: run traces + 7-day stats) and Approvals (`ApprovalsView.tsx`: decision history, session grants with revoke, allow-rules); 10 s auto-refresh |
 | `/ui/health` | Health | Provider/model status card (30 s auto-refresh) and a usage panel (`UsagePanel.tsx`, hand-drawn SVG — no chart library) over `/api/stats/usage` |
 
 #### SSE stream protocol
@@ -1775,6 +1804,9 @@ Stream events update Zustand state which React components observe:
 - `thinking` → add a `StreamStep` slot
 - `tool_call` → fill the slot's `toolCall` field
 - `tool_result` → fill the slot's `toolResult` field
+- `approval_required` → show an `ApprovalCard` (approve / deny / approve for
+  the session) on the paused call
+- `approval_resolved` → mark that card decided (approved, denied or timed out)
 - `final` → set `finalData`, trigger history refetch, refresh session list
 - `error` → set `errorMsg`, show toast, and put the question back in the input
   box for a resend.  The gateway's payload is `{"error": "..."}`; errors raised
@@ -1970,7 +2002,7 @@ Three stages — only the relevant one runs per `docker compose run`:
 | Stage name | Base | Purpose |
 |---|---|---|
 | `exporter` | `python:3.11-slim` | Python exporter |
-| `go-builder` | `golang:1.25-bookworm` | Compiles the Go importer |
+| `go-builder` | `golang:1.27-bookworm` | Compiles the Go importer |
 | `importer` | `gcr.io/distroless/static-debian12` | Runs the static binary |
 
 ---
@@ -2000,9 +2032,9 @@ volume.  The frontend service is stateless and needs no volume.
 
 | Image | Base | Approx. size | Build stages |
 |---|---|---|---|
-| `frontend` | `nginx:1.27-alpine` | ~50 MB | `node:20-alpine` → nginx |
-| `gateway` | `gcr.io/distroless/static-debian12` | ~16 MB | `golang:1.25-bookworm` → distroless |
-| `telegram-bot` | `gcr.io/distroless/static-debian12` | ~12 MB | `golang:1.25-bookworm` → distroless |
+| `frontend` | `nginx:1.27-alpine` | ~50 MB | `node:26-alpine` → nginx |
+| `gateway` | `gcr.io/distroless/static-debian12` | ~16 MB | `golang:1.27-bookworm` → distroless |
+| `telegram-bot` | `gcr.io/distroless/static-debian12` | ~12 MB | `golang:1.27-bookworm` → distroless |
 | `migrate` (exporter stage) | `python:3.11-slim` | ~500 MB | migration only |
 | `migrate` (importer stage) | `gcr.io/distroless/static-debian12` | ~10 MB | migration only |
 
@@ -2013,7 +2045,7 @@ needed.
 The frontend Dockerfile build sequence:
 
 ```
-node:20-alpine
+node:26-alpine
   COPY web/package.json web/package-lock.json → npm ci  (cached layer)
   COPY web/                                   → npm run build
   → /web/dist/{index.html,assets/}
@@ -2125,7 +2157,7 @@ a real model answer, and `max_steps_hit: true` when the loop ran out of steps.
 ```
 POST /api/query/stream
 (same request body)
-→ SSE stream of event: thinking | tool_call | tool_result | final | error
+→ SSE stream of event: thinking | tool_call | tool_result | approval_required | approval_resolved | final | error
 ```
 
 An `error` event means the run could not proceed at all (session creation or LLM
@@ -2140,7 +2172,7 @@ falls back to `AGENT_MAX_STEPS`.
 
 ```
 POST /api/sessions/new           → {"session_id": 43}
-GET  /api/sessions?limit=50      → {"sessions": [{id, created_at, message_count}]}
+GET  /api/sessions?limit=50      → {"sessions": [{id, created_at, message_count, title, preview, last_at}]}
 GET  /api/sessions/42/messages?limit=200&offset=0
                                  → {"session_id": 42, "messages": [{id, session_id, ts, role, content}]}
 ```
@@ -2175,7 +2207,7 @@ SHA256 dedup entry so identical text can be re-added afterwards.
 #### Skills
 
 ```
-GET  /api/skills                     → {"skills": [{name, description, parameters, body}]}
+GET  /api/skills                     → {"skills": [{name, description, parameters, body, kind, requires_approval}]}
 GET  /api/tools                      → {"tools": [{name, description, parameters}]}
 
 POST /api/skills/{name}/invoke       — skill playground; bypasses the agent loop
@@ -2269,7 +2301,7 @@ POST /mcp
 ```
 
 Every registered skill (built-in, dynamic markdown, native `schedule_task` /
-`web_search`, and any tools consumed from remote MCP servers) is advertised as
+`web_search` / `bookmark`, and any tools consumed from remote MCP servers) is advertised as
 an MCP tool; its parameter map is rendered as a JSON-Schema `inputSchema`. Skill
 execution errors are returned in-band as `isError:true` results (not JSON-RPC
 errors) so a calling model can read and react to them. `tools/list` is sorted by
@@ -2283,7 +2315,8 @@ server (`initialize` + `tools/list`), then registers every remote tool into the
 local skill registry namespaced as `<name>_<tool>`.  `skills.Client.Register`
 refuses a name that is already taken (built-in, markdown, or an earlier
 server's tool) and `registerRemoteTool` refuses the native tool names
-(`schedule_task`, `web_search`, `vector_add`, `vector_search`) the registry
+(`schedule_task`, `web_search`, `bookmark`, `vector_add`, `vector_search`,
+`session_search`, `find_tools`) the registry
 cannot see; the tool is skipped and logged.  The remote server picks the tool
 half of the name, so before this a server named `http` offering `request`
 replaced the built-in `http_request` — and with it the private-network and
@@ -2299,7 +2332,8 @@ connected server is re-listed every `MCP_REFRESH_SEC` and whenever the client
 sees `notifications/tools/list_changed` in an SSE response
 (`Client.ListChanged()`): tools are registered, replaced when their
 definition changed, and withdrawn (`skills.Client.Unregister`, which refuses
-built-ins and markdown skills) when gone. A failed refresh keeps the current
+built-ins and markdown skills) when gone. A refresh reuses the live MCP session and
+re-initializes only if listing on it fails; a failed refresh keeps the current
 tools. Cleanup cancels the manager.  Responses are accepted as
 either `application/json` or `text/event-stream`; in the SSE case the client
 skips server notifications and requests interleaved before the matching
@@ -2307,7 +2341,9 @@ response. When a server answers 404 to a request that carried a session id
 (the remote restarted and forgot it), the client re-initializes once and
 retries. Remote tool descriptions are flattened to one line and capped at 300
 characters before they enter the agent's system prompt. A server that
-is unreachable at startup is logged and skipped — it never blocks boot. Once
+is unreachable at startup never blocks boot for longer than
+`MCP_CONNECT_WAIT_SEC`: it is logged and retried in the background with backoff
+(5 s doubling to 5 min) until it answers. Once
 registered, remote tools are reachable from the agent loop, the scheduler, the
 skill playground, and the gateway's own MCP server.
 
@@ -2542,7 +2578,7 @@ written, loaded back and compared), and concurrent access to the MCP client and 
 3. Return `map[string]any{"error": "..."}, nil` for user-facing failures rather
    than a Go error, so the agent sees the reason and can react to it.
 4. Add the schema to `allSchemas()` in `internal/skills/builtin/skills_test.go`
-   and bump the count in `TestEverySchemaIsWellFormed` (and the 51 in
+   and bump the count in `TestEverySchemaIsWellFormed` (and the 62 in
    `TestBuiltinInventory` in `internal/skills`); add the required
    parameter to the `want` map in `TestRequiredParametersAreDeclared`. The
    suite fails without this on purpose — it is what keeps the inventory honest.

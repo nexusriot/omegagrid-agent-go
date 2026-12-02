@@ -35,13 +35,13 @@ function RunRow({ run }: { run: TaskRun }) {
           ? <CheckCircle2 size={11} className="shrink-0 text-emerald-400" />
           : <XCircle size={11} className="shrink-0 text-red-400" />}
         <span className="shrink-0 text-gray-400 tabular-nums">{new Date(run.started_at * 1000).toLocaleString()}</span>
-        <span className={`shrink-0 rounded px-1.5 py-px text-[10px] ${TRIGGER_CLS[run.trigger] ?? TRIGGER_CLS.cron}`}>{run.trigger}</span>
+        <span className={`shrink-0 rounded-sm px-1.5 py-px text-[10px] ${TRIGGER_CLS[run.trigger] ?? TRIGGER_CLS.cron}`}>{run.trigger}</span>
         {run.attempt > 0 && <span className="shrink-0 text-[10px] text-gray-600">attempt {run.attempt}</span>}
         <span className="shrink-0 text-[10px] text-gray-600 tabular-nums">{secs < 10 ? secs.toFixed(1) : Math.round(secs)}s</span>
         <span className={`min-w-0 flex-1 truncate font-mono text-[10px] ${run.ok ? 'text-gray-500' : 'text-red-400/80'}`}>{firstLine}</span>
       </button>
       {open && (
-        <pre className="mx-3 mb-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface p-2 font-mono text-[10px] text-gray-400">
+        <pre className="mx-3 mb-2 max-h-64 overflow-auto whitespace-pre-wrap wrap-break-word rounded-lg bg-surface p-2 font-mono text-[10px] text-gray-400">
           {run.result}
         </pre>
       )}

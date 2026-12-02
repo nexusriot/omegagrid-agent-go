@@ -35,7 +35,7 @@ function ValidationPane({ data, error, pending }: {
       {data && !data.ok && (
         <div className="flex items-start gap-2 rounded-lg border border-red-900/50 bg-red-950/20 p-2.5 text-red-400">
           <XCircle size={13} className="mt-px shrink-0" />
-          <span className="font-mono text-[11px] break-words">{data.error}</span>
+          <span className="font-mono text-[11px] wrap-break-word">{data.error}</span>
         </div>
       )}
       {data?.ok && data.skill && (
@@ -125,8 +125,8 @@ export default function SkillEditor({ name, onClose }: { name?: string; onClose:
   })
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="flex h-full max-h-[48rem] w-full max-w-5xl flex-col rounded-2xl border border-surface-border bg-surface-raised shadow-2xl animate-slide-up">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+      <div className="flex h-full max-h-192 w-full max-w-5xl flex-col rounded-2xl border border-surface-border bg-surface-raised shadow-2xl animate-slide-up">
         <div className="flex items-center justify-between border-b border-surface-border px-5 py-3">
           <h2 className="text-sm font-semibold text-gray-200">
             {name ? <>Edit skill <code className="font-mono text-indigo-300">{name}</code></> : 'New markdown skill'}
@@ -147,7 +147,7 @@ export default function SkillEditor({ name, onClose }: { name?: string; onClose:
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 spellCheck={false}
-                className="min-h-[16rem] flex-1 resize-none rounded-xl border border-surface-border bg-surface p-3 font-mono text-xs leading-relaxed text-gray-200 outline-none focus:border-accent/50"
+                className="min-h-64 flex-1 resize-none rounded-xl border border-surface-border bg-surface p-3 font-mono text-xs leading-relaxed text-gray-200 outline-hidden focus:border-accent/50"
               />
             )}
           </div>

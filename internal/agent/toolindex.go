@@ -44,7 +44,7 @@ type rankedTool struct {
 
 // embedTimeout bounds the embedding work one ranking may do (the first run
 // embeds the whole catalogue; later runs only the query).
-const embedTimeout = 8 * time.Second
+var embedTimeout = 8 * time.Second
 
 // embedBackoff is how long ranking stays lexical after an embedding failure.
 const embedBackoff = 2 * time.Minute
@@ -203,8 +203,23 @@ func (ix *ToolIndex) cosines(ctx context.Context, query string, cands []skills.S
 			ix.mu.Unlock()
 		}(j)
 	}
-	wg.Wait()
-	if failed || qEmb == nil {
+	// Embed takes no context, so the deadline cannot stop a call already in
+	// flight; waiting on the WaitGroup made a hung backend block the run for
+	// the HTTP client's whole timeout. Stop waiting at the deadline instead
+	// and let stragglers finish (and fill the cache) in the background.
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	timedOut := false
+	select {
+	case <-done:
+	case <-ctx.Done():
+		timedOut = true
+	}
+	wmu.Lock()
+	failed = failed || timedOut
+	q := qEmb
+	wmu.Unlock()
+	if failed || q == nil {
 		ix.mu.Lock()
 		ix.downUntil = time.Now().Add(embedBackoff)
 		ix.mu.Unlock()
@@ -216,12 +231,12 @@ func (ix *ToolIndex) cosines(ctx context.Context, query string, cands []skills.S
 	defer ix.mu.Unlock()
 	for i := range cands {
 		emb := ix.cache[keys[i]]
-		if len(emb) != len(qEmb) {
+		if len(emb) != len(q) {
 			// The embedding model changed under us: start over next run.
 			ix.cache = map[string][]float32{}
 			return nil
 		}
-		out[i] = cosine(qEmb, emb)
+		out[i] = cosine(q, emb)
 	}
 	return out
 }

@@ -47,7 +47,6 @@ func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(hostGuard(d.Cfg.APIToken, d.Cfg.AllowedHosts))
 	r.Use(corsMiddleware(d.Cfg.CORSAllowedOrigins))
 	r.Use(originGuard(d.Cfg.CORSAllowedOrigins))

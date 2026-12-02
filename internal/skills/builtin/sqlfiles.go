@@ -137,6 +137,9 @@ func openTableFiles(ctx context.Context, ws WorkspaceConfig, files []string) (*s
 	if _, err := db.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
 		return fail(err)
 	}
+	if err := forbidSQLiteAttach(ctx, db); err != nil {
+		return fail(err)
+	}
 	return db, tables, nil
 }
 

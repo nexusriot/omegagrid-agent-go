@@ -13,13 +13,13 @@ const KIND_CLS: Record<string, string> = {
 
 function KindBadge({ kind }: { kind?: string }) {
   if (!kind) return null
-  return <span className={`rounded px-1.5 py-0.5 text-[10px] ${KIND_CLS[kind] ?? KIND_CLS.builtin}`}>{kind}</span>
+  return <span className={`rounded-sm px-1.5 py-0.5 text-[10px] ${KIND_CLS[kind] ?? KIND_CLS.builtin}`}>{kind}</span>
 }
 
 function ParamBadge({ required }: { required?: boolean }) {
   return required
-    ? <span className="rounded bg-red-950/60 px-1.5 py-0.5 text-[10px] text-red-400">required</span>
-    : <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-gray-600">optional</span>
+    ? <span className="rounded-sm bg-red-950/60 px-1.5 py-0.5 text-[10px] text-red-400">required</span>
+    : <span className="rounded-sm bg-surface px-1.5 py-0.5 text-[10px] text-gray-600">optional</span>
 }
 
 // SkillForm generates input fields from the skill's parameter schema.
@@ -45,7 +45,7 @@ function SkillForm({ params, values, onChange }: {
             value={values[name] ?? ''}
             onChange={e => onChange(name, e.target.value)}
             placeholder={p.description}
-            className="w-full rounded-lg border border-surface-border bg-surface px-2.5 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-none focus:border-accent/50 font-mono"
+            className="w-full rounded-lg border border-surface-border bg-surface px-2.5 py-1.5 text-xs text-gray-200 placeholder-gray-600 outline-hidden focus:border-accent/50 font-mono"
           />
         </div>
       ))}
@@ -108,7 +108,7 @@ function ResultPanel({ result }: { result: SkillInvokeResult }) {
                       key={i}
                       src={`data:${a.mime_type};base64,${a.base64}`}
                       alt={a.filename}
-                      className="max-w-full rounded border border-surface-border"
+                      className="max-w-full rounded-sm border border-surface-border"
                     />
                   ) : (
                     <p key={i} className="text-xs text-gray-400">{a.filename}</p>
@@ -202,7 +202,7 @@ function SkillCard({ skill, onEdit }: { skill: Skill; onEdit: (name: string) => 
               {skill.requires_approval && (
                 <span
                   title="The agent asks for approval before running this skill"
-                  className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-400"
+                  className="rounded-sm px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-400"
                 >
                   approval
                 </span>
@@ -249,7 +249,7 @@ function SkillCard({ skill, onEdit }: { skill: Skill; onEdit: (name: string) => 
                   <div key={name} className="rounded-lg border border-surface-border bg-surface p-2.5">
                     <div className="flex items-center gap-2 mb-1">
                       <code className="font-mono text-indigo-300 text-[12px]">{name}</code>
-                      <span className="rounded bg-surface-overlay px-1.5 py-0.5 text-[10px] text-gray-500 font-mono">{p.type}</span>
+                      <span className="rounded-sm bg-surface-overlay px-1.5 py-0.5 text-[10px] text-gray-500 font-mono">{p.type}</span>
                       <ParamBadge required={p.required} />
                     </div>
                     <p className="text-gray-500">{p.description}</p>
@@ -347,7 +347,7 @@ export default function Skills() {
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Filter skills…"
-            className="w-full rounded-xl border border-surface-border bg-surface-overlay py-2 pl-9 pr-3 text-sm text-gray-200 placeholder-gray-600 outline-none focus:border-accent/50"
+            className="w-full rounded-xl border border-surface-border bg-surface-overlay py-2 pl-9 pr-3 text-sm text-gray-200 placeholder-gray-600 outline-hidden focus:border-accent/50"
           />
         </div>
 

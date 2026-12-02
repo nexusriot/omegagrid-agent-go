@@ -27,7 +27,7 @@ function KindBadge({ kind }: { kind: Invocation['kind'] }) {
     unknown: 'bg-red-950/60 text-red-400',
   }
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${map[kind] ?? map.unknown}`}>
+    <span className={`rounded-sm px-1.5 py-0.5 text-[10px] font-mono ${map[kind] ?? map.unknown}`}>
       {kind}
     </span>
   )
@@ -233,7 +233,7 @@ function ToolCallsView() {
   const invocations = data?.invocations ?? []
   const total       = data?.total ?? 0
 
-  const inputCls = 'rounded-lg border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs text-gray-300 outline-none focus:border-accent/50'
+  const inputCls = 'rounded-lg border border-surface-border bg-surface-overlay px-3 py-1.5 text-xs text-gray-300 outline-hidden focus:border-accent/50'
 
   return (
     <div className="flex h-full flex-col">

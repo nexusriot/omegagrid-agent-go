@@ -149,6 +149,11 @@ func New(cfg config.Config) (*Services, func(), error) {
 			Execute: func(_ context.Context, args map[string]any) (any, error) {
 				return schedSkill.Execute(args), nil
 			},
+			// A task the agent schedules runs later with nobody to ask, so
+			// scheduling a gated skill is gated like calling it directly.
+			NeedsApproval: func(args map[string]any) bool {
+				return scheduler.CreatesGatedTask(args, sk.NeedsApprovalFor)
+			},
 		},
 		"web_search": {
 			Schema: SkillSchemaFromMap(searchSkill.SkillSchema()),

@@ -53,7 +53,7 @@ func toolSpecs(tools map[string]Skill) []llm.ToolSpec {
 		sort.Strings(pnames)
 		for _, pn := range pnames {
 			p := sch.Parameters[pn]
-			props[pn] = map[string]any{"type": jsonSchemaType(p.Type), "description": p.Description}
+			props[pn] = llm.ParamSchema(p.Type, p.Description)
 			if p.Required {
 				required = append(required, pn)
 			}
@@ -71,24 +71,6 @@ func toolSpecs(tools map[string]Skill) []llm.ToolSpec {
 	return out
 }
 
-// jsonSchemaType maps the loose type names skills declare onto JSON Schema.
-func jsonSchemaType(t string) string {
-	switch strings.ToLower(t) {
-	case "number", "float", "double":
-		return "number"
-	case "integer", "int":
-		return "integer"
-	case "boolean", "bool":
-		return "boolean"
-	case "object", "dict", "map":
-		return "object"
-	case "array", "list":
-		return "array"
-	default:
-		return "string"
-	}
-}
-
 // nextMove asks the model for its next step and returns it as an envelope
 // map ("tool_call", "tool_calls" or "final"). data is nil when the reply
 // could not be understood at all; raw is the reply text for the debug log.
@@ -99,7 +81,7 @@ func (s *Service) nextMove(ctx context.Context, state *runState) (data map[strin
 		comp, err := tc.CompleteTools(ctx, state.messages, state.toolSpecs)
 		switch {
 		case err == nil:
-			data, raw := envelopeFromCompletion(comp)
+			data, raw := envelopeFromCompletion(comp, state.toolNames)
 			if data == nil {
 				state.debug = append(state.debug, "[llm] native reply had neither tool calls nor text")
 			}
@@ -132,7 +114,12 @@ func (s *Service) nextMove(ctx context.Context, state *runState) (data map[strin
 // honoured (models trained on the prompt sometimes write one); any other
 // non-empty text is the final answer — in envelope mode the same reply would
 // have been an unparseable turn and a "please rephrase" fallback.
-func envelopeFromCompletion(c llm.Completion) (map[string]any, string) {
+//
+// Only a real envelope is honoured: its type must be one of the protocol's
+// types or a known tool name (or it names a known tool in "tool"). Prose that
+// merely embeds some JSON with a "type" key — a JSON Schema, GeoJSON, an API
+// sample — is an answer, not a malformed envelope.
+func envelopeFromCompletion(c llm.Completion, knownTools map[string]bool) (map[string]any, string) {
 	switch len(c.ToolCalls) {
 	case 0:
 	case 1:
@@ -153,12 +140,27 @@ func envelopeFromCompletion(c llm.Completion) (map[string]any, string) {
 	if text == "" {
 		return nil, ""
 	}
-	if data, err := parseJSONSafely(text); err == nil {
-		if t, _ := data["type"].(string); t != "" {
-			return data, text
-		}
+	if data, err := parseJSONSafely(text); err == nil && isEnvelope(data, knownTools) {
+		return data, text
 	}
 	return map[string]any{"type": "final", "answer": text}, text
+}
+
+// isEnvelope reports whether data is an agent envelope (possibly one that
+// normalizeToolCall can repair) rather than arbitrary JSON.
+func isEnvelope(data map[string]any, knownTools map[string]bool) bool {
+	t, _ := data["type"].(string)
+	switch t {
+	case "":
+		return false
+	case "tool_call", "tool_calls", "final":
+		return true
+	}
+	if knownTools[t] {
+		return true
+	}
+	name, _ := data["tool"].(string)
+	return name != "" && knownTools[name]
 }
 
 // toolTurn records one executed step — the model's request and the results —

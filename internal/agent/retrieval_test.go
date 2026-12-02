@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
 	"github.com/nexusriot/omegagrid-agent-go/internal/skills"
@@ -213,5 +214,27 @@ func TestQueryHintsFindMathAndNetworkTools(t *testing.T) {
 		if ranked[0].Name != want {
 			t.Errorf("%q → %v, want %s", q, ranked[0], want)
 		}
+	}
+}
+
+// A hung embeddings backend must not hold ranking past embedTimeout: Embed
+// takes no context, and waiting for in-flight calls blocked for the HTTP
+// client's whole timeout.
+func TestCosinesHonoursEmbedTimeout(t *testing.T) {
+	old := embedTimeout
+	embedTimeout = 50 * time.Millisecond
+	defer func() { embedTimeout = old }()
+	release := make(chan struct{})
+	defer close(release)
+	ix := &ToolIndex{Embed: func(string) ([]float32, error) {
+		<-release
+		return []float32{1}, nil
+	}}
+	t0 := time.Now()
+	if got := ix.cosines(context.Background(), "q", []skills.Skill{{Name: "a"}}); got != nil {
+		t.Fatalf("got %v, want nil (embeddings timed out)", got)
+	}
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("cosines waited %s for a hung backend", d)
 	}
 }

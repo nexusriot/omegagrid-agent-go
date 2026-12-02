@@ -21,7 +21,7 @@ const COLORS = {
 const HEIGHT = 180
 const PAD = { top: 10, right: 8, bottom: 22, left: 30 }
 
-function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
+function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T>(null)
   const [w, setW] = useState(600)
   useEffect(() => {
@@ -110,7 +110,7 @@ function UsageChart({ usage }: { usage: UsageStats }) {
 function Legend({ color, label }: { color: string; label: string }) {
   return (
     <span className="flex items-center gap-1.5">
-      <span className="inline-block h-2 w-2 rounded-sm" style={{ background: color }} />
+      <span className="inline-block h-2 w-2 rounded-xs" style={{ background: color }} />
       {label}
     </span>
   )

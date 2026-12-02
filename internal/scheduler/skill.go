@@ -217,6 +217,25 @@ func asInt64(v any) int64 {
 // string ("{\"message\":\"x\"}") rather than an object; that used to be
 // replaced by {} silently, so a reminder fired with no message. Anything
 // that is neither an object nor a JSON-object string is an error.
+// CreatesGatedTask reports whether a schedule_task call would create a task
+// whose skill gate (e.g. the approval gate) reports as gated for the task's
+// own arguments. Scheduled skill tasks run without asking anyone, so an agent
+// scheduling such a task must be approved like a direct call to the skill.
+func CreatesGatedTask(args map[string]any, gated func(skill string, args map[string]any) bool) bool {
+	if !strings.EqualFold(strings.TrimSpace(asString(args["action"])), "create") {
+		return false
+	}
+	skill := strings.TrimSpace(asString(args["skill"]))
+	if skill == "" || skill == AgentSkill || gated == nil {
+		return false
+	}
+	inner, err := taskArgs(args["args"])
+	if err != nil {
+		return false // create refuses unparseable args anyway
+	}
+	return gated(skill, inner)
+}
+
 func taskArgs(v any) (map[string]any, error) {
 	switch a := v.(type) {
 	case nil:

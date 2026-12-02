@@ -37,10 +37,10 @@ function MemoryCard({ h, onDelete, onEdit, deleting }: {
   return (
     <div className="rounded-2xl border border-surface-border bg-surface-overlay p-4 animate-fade-in">
       <div className="flex items-start justify-between gap-3 mb-2">
-        <p className="text-sm text-gray-200 leading-relaxed whitespace-pre-wrap break-words">{h.text}</p>
+        <p className="text-sm text-gray-200 leading-relaxed whitespace-pre-wrap wrap-break-word">{h.text}</p>
         <div className="flex items-center gap-2 shrink-0">
           {ns && (
-            <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent" title="Namespace">{ns}</span>
+            <span className="rounded-sm bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent" title="Namespace">{ns}</span>
           )}
           {!isNaN(exp) && (
             <span className="flex items-center gap-1 text-[10px] text-amber-400/80" title={`Expires ${fmtDateTime(exp)}`}>
@@ -200,7 +200,7 @@ export default function Memory() {
             value={nsFilter}
             onChange={(e) => setNsFilter(e.target.value)}
             title="Namespace filter"
-            className="appearance-none rounded-lg border border-surface-border bg-surface-overlay py-1.5 pl-3 pr-7 text-xs text-gray-300 outline-none focus:border-accent/50 cursor-pointer"
+            className="appearance-none rounded-lg border border-surface-border bg-surface-overlay py-1.5 pl-3 pr-7 text-xs text-gray-300 outline-hidden focus:border-accent/50 cursor-pointer"
           >
             <option value={ALL_NS}>All namespaces{namespaces.length ? ` (${totalAll})` : ''}</option>
             {!namespaces.some((n) => n.namespace === '') && <option value="">(shared)</option>}
@@ -269,14 +269,14 @@ export default function Memory() {
               value={addText}
               onChange={(e) => setAddText(e.target.value)}
               placeholder="Memory text…"
-              className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-none focus:border-accent/50 resize-none"
+              className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 text-sm text-gray-200 placeholder-gray-600 outline-hidden focus:border-accent/50 resize-none"
             />
             <textarea
               rows={2}
               value={addMeta}
               onChange={(e) => setAddMeta(e.target.value)}
               placeholder='Optional metadata JSON, e.g. {"tag":"work"}'
-              className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 font-mono text-xs text-gray-400 placeholder-gray-600 outline-none focus:border-accent/50 resize-none"
+              className="w-full rounded-xl border border-surface-border bg-surface px-3 py-2 font-mono text-xs text-gray-400 placeholder-gray-600 outline-hidden focus:border-accent/50 resize-none"
             />
             <div className="flex flex-wrap items-center gap-3">
               <input
@@ -284,7 +284,7 @@ export default function Memory() {
                 onChange={(e) => setAddNs(e.target.value)}
                 placeholder="Namespace (blank = shared)"
                 list="memory-namespaces"
-                className="w-56 rounded-xl border border-surface-border bg-surface px-3 py-2 font-mono text-xs text-gray-300 placeholder-gray-600 outline-none focus:border-accent/50"
+                className="w-56 rounded-xl border border-surface-border bg-surface px-3 py-2 font-mono text-xs text-gray-300 placeholder-gray-600 outline-hidden focus:border-accent/50"
               />
               <datalist id="memory-namespaces">
                 {namespaces.filter((n) => n.namespace).map((n) => <option key={n.namespace} value={n.namespace} />)}
@@ -299,7 +299,7 @@ export default function Memory() {
                   disabled={addNever}
                   onChange={(e) => setAddTtlDays(e.target.value)}
                   placeholder="default"
-                  className="w-20 rounded-xl border border-surface-border bg-surface px-2 py-2 text-xs text-gray-300 placeholder-gray-600 outline-none focus:border-accent/50 disabled:opacity-40"
+                  className="w-20 rounded-xl border border-surface-border bg-surface px-2 py-2 text-xs text-gray-300 placeholder-gray-600 outline-hidden focus:border-accent/50 disabled:opacity-40"
                 />
                 <span>days</span>
               </div>
@@ -362,7 +362,7 @@ export default function Memory() {
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && searchMut.mutate()}
                 placeholder="Semantic search…"
-                className="w-full rounded-xl border border-surface-border bg-surface-overlay py-2 pl-9 pr-3 text-sm text-gray-200 placeholder-gray-600 outline-none focus:border-accent/50"
+                className="w-full rounded-xl border border-surface-border bg-surface-overlay py-2 pl-9 pr-3 text-sm text-gray-200 placeholder-gray-600 outline-hidden focus:border-accent/50"
               />
             </div>
             <div className="flex items-center gap-1.5 rounded-xl border border-surface-border bg-surface-overlay px-3 text-xs text-gray-500">
@@ -373,7 +373,7 @@ export default function Memory() {
                 max={50}
                 value={k}
                 onChange={(e) => setK(Number(e.target.value))}
-                className="w-10 bg-transparent text-gray-300 outline-none text-center"
+                className="w-10 bg-transparent text-gray-300 outline-hidden text-center"
               />
             </div>
             <button

@@ -130,3 +130,47 @@ func TestUnitConvert(t *testing.T) {
 		}
 	}
 }
+
+// The arithmetic count must agree with walking the days one by one.
+func TestBusinessDaysBetweenMatchesWalk(t *testing.T) {
+	walk := func(a, b time.Time) int {
+		sign := 1
+		if b.Before(a) {
+			a, b, sign = b, a, -1
+		}
+		da := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, time.UTC)
+		bb := b.In(a.Location())
+		db := time.Date(bb.Year(), bb.Month(), bb.Day(), 0, 0, 0, 0, time.UTC)
+		n := 0
+		for d := da.AddDate(0, 0, 1); !d.After(db); d = d.AddDate(0, 0, 1) {
+			if !isWeekend(d) {
+				n++
+			}
+		}
+		return n * sign
+	}
+	base := time.Date(1969, 12, 20, 13, 0, 0, 0, time.UTC)
+	for i := 0; i < 400; i += 3 {
+		for j := 0; j < 30; j++ {
+			a := base.AddDate(0, 0, i)
+			b := a.AddDate(0, 0, j*7-90).Add(time.Duration(j) * time.Hour)
+			if got, want := businessDaysBetween(a, b), walk(a, b); got != want {
+				t.Fatalf("%s → %s: got %d, want %d", a, b, got, want)
+			}
+		}
+	}
+}
+
+// A far-future Unix timestamp used to walk ~10^10 days.
+func TestTimeConvertDiffHugeSpanReturns(t *testing.T) {
+	done := make(chan any, 1)
+	go func() {
+		res, _ := TimeConvert()(map[string]any{"action": "diff", "time": "now", "end": "900000000000000"})
+		done <- res
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("time_convert diff did not return")
+	}
+}

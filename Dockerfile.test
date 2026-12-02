@@ -7,7 +7,7 @@
 # Or use the helper script:
 #   ./run_tests.sh --docker
 
-FROM golang:1.25-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # CGO is not required: modernc.org/sqlite is a pure-Go SQLite implementation.
 ENV CGO_ENABLED=0

@@ -83,8 +83,12 @@ func CsvQuery(w WorkspaceConfig) Executor {
 			return i, nil
 		}
 
+		// Semicolon-separated files are the European convention, where a
+		// comma is the decimal mark ("1,5") and "." groups thousands.
+		decComma := delim == ';'
+
 		var conds []csvCond
-		for _, w := range strList(args, "where") {
+		for _, w := range csvConditions(args["where"]) {
 			m := csvCondRE.FindStringSubmatch(w)
 			if m == nil {
 				return map[string]any{"error": fmt.Sprintf("cannot read condition %q (use: column op value)", w)}, nil
@@ -113,7 +117,7 @@ func CsvQuery(w WorkspaceConfig) Executor {
 			keep := true
 			for _, c := range conds {
 				i, _ := col(c.col)
-				if !csvMatch(rec[i], c.op, c.val) {
+				if !csvMatch(rec[i], c.op, c.val, decComma) {
 					keep = false
 					break
 				}
@@ -135,7 +139,7 @@ func CsvQuery(w WorkspaceConfig) Executor {
 			if len(aggs) == 0 {
 				aggs = []string{"count"}
 			}
-			groups, err := csvAggregate(rows, gi, aggs, col)
+			groups, err := csvAggregate(rows, gi, aggs, col, decComma)
 			if err != nil {
 				return map[string]any{"error": err.Error()}, nil
 			}
@@ -149,7 +153,7 @@ func CsvQuery(w WorkspaceConfig) Executor {
 			}
 			desc := boolOr(args, "desc", false)
 			sort.SliceStable(rows, func(a, b int) bool {
-				c := csvCompare(rows[a][si], rows[b][si])
+				c := csvCompare(rows[a][si], rows[b][si], decComma)
 				if desc {
 					return c > 0
 				}
@@ -205,14 +209,36 @@ func csvDelimiter(spec, raw string) (rune, error) {
 	return 0, fmt.Errorf("delimiter must be , ; tab or |")
 }
 
-func csvNumber(s string) (float64, bool) {
-	f, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(s), ",", ""), 64)
-	return f, err == nil && !math.IsNaN(f)
+var (
+	// Thousands-grouped numbers: "1,234,567.5" (or "1.234.567,5" with decComma).
+	csvGroupedDot   = regexp.MustCompile(`^[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$`)
+	csvGroupedComma = regexp.MustCompile(`^[-+]?\d{1,3}(?:\.\d{3})+(?:,\d+)?$`)
+)
+
+// csvNumber parses a cell as a number. Thousands separators are only
+// dropped where they really group digits ("1,234"); with decComma the comma
+// is the decimal mark ("1,5" is 1.5) and dots group thousands. Stripping
+// every comma read the European "1,5" as 15.
+func csvNumber(s string, decComma bool) (float64, bool) {
+	s = strings.TrimSpace(s)
+	s = strings.NewReplacer("\u00a0", "", "\u202f", "", "_", "").Replace(s)
+	if decComma {
+		if csvGroupedComma.MatchString(s) {
+			s = strings.ReplaceAll(s, ".", "")
+		}
+		if strings.Count(s, ",") == 1 && !strings.Contains(s, ".") {
+			s = strings.Replace(s, ",", ".", 1)
+		}
+	} else if csvGroupedDot.MatchString(s) {
+		s = strings.ReplaceAll(s, ",", "")
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
-func csvCompare(a, b string) int {
-	fa, oka := csvNumber(a)
-	fb, okb := csvNumber(b)
+func csvCompare(a, b string, decComma bool) int {
+	fa, oka := csvNumber(a, decComma)
+	fb, okb := csvNumber(b, decComma)
 	if oka && okb {
 		switch {
 		case fa < fb:
@@ -225,27 +251,53 @@ func csvCompare(a, b string) int {
 	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
 }
 
-func csvMatch(cell, op, val string) bool {
+// csvConditions reads the where argument. A list is taken as given; a single
+// string is split on commas only where the next piece is itself a condition,
+// so "amount > 1,000" and "city == Portland, OR" stay whole while
+// "a > 1, b < 3" is two conditions.
+func csvConditions(v any) []string {
+	s, ok := v.(string)
+	if !ok {
+		return strList(map[string]any{"where": v}, "where")
+	}
+	var out []string
+	for _, piece := range strings.Split(s, ",") {
+		if len(out) > 0 && !csvCondRE.MatchString(piece) {
+			out[len(out)-1] += "," + piece
+			continue
+		}
+		out = append(out, piece)
+	}
+	res := out[:0]
+	for _, c := range out {
+		if c = strings.TrimSpace(c); c != "" {
+			res = append(res, c)
+		}
+	}
+	return res
+}
+
+func csvMatch(cell, op, val string, decComma bool) bool {
 	switch op {
 	case "contains":
 		return strings.Contains(strings.ToLower(cell), strings.ToLower(val))
 	case "==":
-		return csvCompare(cell, val) == 0
+		return csvCompare(cell, val, decComma) == 0
 	case "!=":
-		return csvCompare(cell, val) != 0
+		return csvCompare(cell, val, decComma) != 0
 	case ">":
-		return csvCompare(cell, val) > 0
+		return csvCompare(cell, val, decComma) > 0
 	case "<":
-		return csvCompare(cell, val) < 0
+		return csvCompare(cell, val, decComma) < 0
 	case ">=":
-		return csvCompare(cell, val) >= 0
+		return csvCompare(cell, val, decComma) >= 0
 	case "<=":
-		return csvCompare(cell, val) <= 0
+		return csvCompare(cell, val, decComma) <= 0
 	}
 	return false
 }
 
-func csvAggregate(rows [][]string, gi int, aggs []string, col func(string) (int, error)) ([]map[string]any, error) {
+func csvAggregate(rows [][]string, gi int, aggs []string, col func(string) (int, error), decComma bool) ([]map[string]any, error) {
 	type spec struct {
 		label, fn string
 		ci        int
@@ -295,7 +347,7 @@ func csvAggregate(rows [][]string, gi int, aggs []string, col func(string) (int,
 			}
 			var vals []float64
 			for _, r := range byKey[k] {
-				if f, ok := csvNumber(r[s.ci]); ok {
+				if f, ok := csvNumber(r[s.ci], decComma); ok {
 					vals = append(vals, f)
 				}
 			}

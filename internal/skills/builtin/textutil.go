@@ -196,15 +196,24 @@ func businessDaysBetween(a, b time.Time) int {
 	if b.Before(a) {
 		a, b, sign = b, a, -1
 	}
-	da := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, time.UTC)
-	db := time.Date(b.In(a.Location()).Year(), b.In(a.Location()).Month(), b.In(a.Location()).Day(), 0, 0, 0, 0, time.UTC)
-	n := 0
-	for d := da.AddDate(0, 0, 1); !d.After(db); d = d.AddDate(0, 0, 1) {
-		if !isWeekend(d) {
+	da := civilDay(a)
+	db := civilDay(b.In(a.Location()))
+	// Counted arithmetically: walking the span a day at a time hung for
+	// minutes on a far-future Unix timestamp. Whole weeks hold 5 weekdays;
+	// the remaining < 7 days are checked one by one.
+	span := db - da
+	n := span / 7 * 5
+	for d := da + span/7*7 + 1; d <= db; d++ {
+		if wd := ((d+4)%7 + 7) % 7; wd != 0 && wd != 6 { // 1970-01-01 was a Thursday (4)
 			n++
 		}
 	}
-	return n * sign
+	return int(n) * sign
+}
+
+// civilDay is t's calendar date (in t's own zone) as days since 1970-01-01.
+func civilDay(t time.Time) int64 {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
 }
 
 func RegexTestSchema() Skill {

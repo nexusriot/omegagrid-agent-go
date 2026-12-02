@@ -114,6 +114,10 @@ type Skill struct {
 	// the caller goes away (SSE client disconnect, HTTP request end, gateway
 	// shutdown), and skills that wait on the network or a process stop.
 	Execute func(ctx context.Context, args map[string]any) (any, error)
+	// NeedsApproval, when set, gates individual calls by their arguments
+	// (e.g. schedule_task creating a task that runs a gated skill: the
+	// scheduler would later run it with nobody to ask).
+	NeedsApproval func(args map[string]any) bool
 }
 
 // Service is the agent.  It has no per-request state — all dependencies are
@@ -752,7 +756,14 @@ func (s *Service) startSession(ctx context.Context, req RunRequest) (*runState, 
 		{Role: "system", Content: strings.Join(contextParts, "\n")},
 	}
 	for _, m := range tail {
-		st.messages = append(st.messages, llm.Message{Role: m.Role, Content: m.Content})
+		c := m.Content
+		if m.Role == "tool" {
+			// Stored tool results are full-size; within a run they are capped
+			// before reaching the model, so replay them capped too — one big
+			// result would otherwise ride along in every later turn's prompt.
+			c = capToolContent(c)
+		}
+		st.messages = append(st.messages, llm.Message{Role: m.Role, Content: c})
 	}
 	st.messages = append(st.messages, llm.Message{Role: "user", Content: req.Query})
 	return st, nil

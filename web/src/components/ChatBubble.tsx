@@ -15,7 +15,7 @@ function CopyButton({ text }: { text: string }) {
     <button
       onClick={copy}
       title="Copy"
-      className="rounded p-1 text-gray-600 hover:text-gray-300 transition-colors"
+      className="rounded-sm p-1 text-gray-600 hover:text-gray-300 transition-colors"
     >
       {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
     </button>
@@ -76,7 +76,7 @@ export default function ChatBubble({ message }: Props) {
   return (
     <div className="flex mb-4 animate-slide-up">
       <div className="group relative max-w-[85%]">
-        <div className="rounded-2xl rounded-tl-sm bg-surface-overlay border border-surface-border px-4 py-3 text-sm text-gray-200 shadow-sm">
+        <div className="rounded-2xl rounded-tl-sm bg-surface-overlay border border-surface-border px-4 py-3 text-sm text-gray-200 shadow-xs">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
@@ -86,7 +86,7 @@ export default function ChatBubble({ message }: Props) {
                 if (isInline) {
                   return (
                     <code
-                      className="rounded bg-surface px-1.5 py-0.5 font-mono text-[12px] text-indigo-300"
+                      className="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[12px] text-indigo-300"
                       {...rest}
                     >
                       {text}

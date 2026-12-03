@@ -45,7 +45,24 @@ type Bot struct {
 	// (default — every user sees every memory), "user" (one namespace per
 	// Telegram user, shared across their chats) or "chat" (one per chat).
 	memoryScope string
+
+	// showCost appends the run's cost / fallback footer to answers
+	// (TELEGRAM_SHOW_COST, on by default).
+	showCost bool
+
+	// fileURL resolves a Telegram file id to a download URL (a seam for
+	// tests; the real one embeds the bot token).
+	fileURL func(fileID string) (string, error)
+	token   string
+
+	// memPages remembers each chat's last /memory listing, so
+	// "/memory forget 3" can refer to an item by its number.
+	memMu    sync.Mutex
+	memPages map[int64][]string
 }
+
+// SetShowCost turns the cost footer on or off.
+func (b *Bot) SetShowCost(on bool) { b.showCost = on }
 
 // SetMemoryScope sets BOT_MEMORY_SCOPE; unknown values mean "shared".
 func (b *Bot) SetMemoryScope(scope string) { b.memoryScope = strings.ToLower(strings.TrimSpace(scope)) }
@@ -88,6 +105,10 @@ func New(token, gatewayURL, apiToken string, auth *AuthStore) (*Bot, error) {
 		sessions:   map[int64]int{},
 		sem:        make(chan struct{}, maxConcurrentHandlers),
 		chatLocks:  map[int64]*chatLock{},
+		showCost:   true,
+		fileURL:    api.GetFileDirectURL,
+		token:      token,
+		memPages:   map[int64][]string{},
 	}, nil
 }
 
@@ -95,6 +116,7 @@ func New(token, gatewayURL, apiToken string, auth *AuthStore) (*Bot, error) {
 // until the parent process closes.
 func (b *Bot) Run() {
 	log.Printf("telegram bot starting (gateway=%s, account=@%s)", b.gatewayURL, b.api.Self.UserName)
+	b.registerCommands()
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 30
 	for update := range b.api.GetUpdatesChan(u) {
@@ -165,6 +187,10 @@ func (b *Bot) handle(msg *tgbotapi.Message) {
 			b.handleSkills(msg)
 		case "health":
 			b.handleHealth(msg)
+		case "model":
+			b.handleModel(msg)
+		case "memory":
+			b.handleMemory(msg)
 		case "auth_add":
 			b.handleAuthAdd(msg)
 		case "auth_list":
@@ -173,6 +199,10 @@ func (b *Bot) handle(msg *tgbotapi.Message) {
 		return
 	}
 
+	if hasMedia(msg) {
+		b.handleMedia(msg)
+		return
+	}
 	b.handleText(msg)
 }
 
@@ -241,6 +271,8 @@ func (b *Bot) handleStart(msg *tgbotapi.Message) {
 			"/new - Start a new session\n"+
 			"/skills - List available skills\n"+
 			"/health - Gateway, model and usage status\n"+
+			"/model - Show or switch the chat model\n"+
+			"/memory - Review and forget what I remember\n"+
 			"/auth_add <telegram_id> - Admin only, allow a user\n"+
 			"/auth_list - Admin only, list allowed users"+extra)
 }
@@ -473,6 +505,11 @@ func (b *Bot) processAgentText(chatID int64, namespace, text string, askMode boo
 		}
 		// Plain text: no ParseMode is set, so Markdown underscores would show.
 		out = fmt.Sprintf("%s\n\nmodel: %s | steps: %v", out, model, steps)
+	}
+	if b.showCost {
+		if f := costFooter(final.Meta); f != "" {
+			out += "\n\n" + f
+		}
 	}
 	// Telegram rejects messages over telegramMaxLen with a 400, which
 	// editStatus silently swallows — leaving the user staring at a stale

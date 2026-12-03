@@ -31,6 +31,18 @@ type statusReply struct {
 		} `json:"windows"`
 	} `json:"usage"`
 	UsageError string `json:"usage_error"`
+	Fallback   *struct {
+		Active  bool   `json:"active"`
+		Serving string `json:"serving"`
+		Forced  bool   `json:"forced"`
+		Served  int64  `json:"served"`
+		Chain   []struct {
+			Model    string  `json:"model"`
+			Role     string  `json:"role"`
+			Cooling  bool    `json:"cooling"`
+			UntilSec float64 `json:"until_s"`
+		} `json:"chain"`
+	} `json:"fallback"`
 }
 
 func (b *Bot) handleHealth(msg *tgbotapi.Message) {
@@ -82,6 +94,25 @@ func formatStatus(raw []byte, fetchErr error) string {
 		fmt.Fprintf(&sb, "Main model %s: ERROR %s ago: %s", model, humanAgo(st.Chat.AgoSec), truncateRunes(st.Chat.Error, 300))
 	default:
 		fmt.Fprintf(&sb, "Main model %s: no calls since gateway start", model)
+	}
+	if fb := st.Fallback; fb != nil && len(fb.Chain) > 1 {
+		var names []string
+		for _, t := range fb.Chain[1:] {
+			names = append(names, t.Model)
+		}
+		chain := strings.Join(names, " → ")
+		switch {
+		case fb.Forced:
+			fmt.Fprintf(&sb, "\nFallback %s: PINNED, serving %s (/model fallback off to release)", chain, fb.Serving)
+		case fb.Active:
+			retry := ""
+			if p := fb.Chain[0]; p.Cooling {
+				retry = ", main model retried in " + humanAgo(p.UntilSec)
+			}
+			fmt.Fprintf(&sb, "\nFallback %s: ACTIVE, serving %s%s", chain, fb.Serving, retry)
+		default:
+			fmt.Fprintf(&sb, "\nFallback %s: standby (%d calls served since start)", chain, fb.Served)
+		}
 	}
 	return sb.String()
 }

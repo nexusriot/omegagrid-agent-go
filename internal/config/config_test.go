@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +28,10 @@ func clearEnv(t *testing.T) {
 		"OPENCODE_BASE_URL", "OPENCODE_CHAT_MODEL", "OPENCODE_SESSION_ID",
 		"OPENCODE_TIMEOUT", "EMBED_PROVIDER",
 		"OPENCODE_LIMIT_5H", "OPENCODE_LIMIT_WEEKLY", "OPENCODE_LIMIT_MONTHLY",
+		"FALLBACK_PROVIDER", "FALLBACK_CHAT_MODEL", "FALLBACK_COOLDOWN_SEC", "CHAT_MODEL",
+		"BACKGROUND_PROVIDER", "BACKGROUND_CHAT_MODEL", "ALERT_TELEGRAM_CHAT", "ALERT_QUOTA_THRESHOLDS",
+		"ALERT_FALLBACK", "SCHEDULER_QUOTA_GUARD_PCT", "SCHEDULER_QUOTA_GUARD_ACTION",
+		"STT_BASE_URL", "STT_API_KEY", "STT_MODEL", "STT_TIMEOUT", "NOTIFY_TELEGRAM_DEFAULT_CHAT",
 		"SKILL_HTTP_TIMEOUT", "SKILL_SHELL_ENABLED", "SKILL_SSH_ENABLED",
 		"SKILL_SSH_PRIVATE_KEY", "SKILL_SSH_DEFAULT_USER", "SKILL_SSH_IDENTITY_FILE",
 		"SKILL_ALLOW_PRIVATE_NETWORKS", "SKILL_SHELL_SANDBOX", "SKILL_SHELL_SANDBOX_NETWORK",
@@ -1042,5 +1047,155 @@ func TestOpenCodeLimits(t *testing.T) {
 	}
 	if c.OpenCodeLimitMonthly != 0 {
 		t.Errorf("garbage OPENCODE_LIMIT_MONTHLY = %v, want 0", c.OpenCodeLimitMonthly)
+	}
+}
+
+func TestFallbackChatConfig(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("LLM_PROVIDER", "opencode")
+	c := Load()
+	if fcs := c.FallbackChatConfigs(); len(fcs) != 0 {
+		t.Fatal("fallback configured without FALLBACK_PROVIDER")
+	}
+	if c.FallbackCooldownSec != 300 {
+		t.Fatalf("default cooldown = %v", c.FallbackCooldownSec)
+	}
+
+	cases := []struct {
+		provider, model, baseEnv string
+		check                    func(t *testing.T, fc Config)
+	}{
+		{"opencode-zen", "", "", func(t *testing.T, fc Config) {
+			if fc.OpenCodeChatModel != defaultOpenCodeZenModel || fc.OpenCodeBaseURL != "https://opencode.ai/zen/v1" {
+				t.Errorf("zen fallback: %s @ %s", fc.OpenCodeChatModel, fc.OpenCodeBaseURL)
+			}
+		}},
+		{"zen", "", "https://relay.example/v1", func(t *testing.T, fc Config) {
+			if fc.OpenCodeBaseURL != "https://relay.example/v1" {
+				t.Errorf("explicit OPENCODE_BASE_URL not kept: %s", fc.OpenCodeBaseURL)
+			}
+		}},
+		{"opencode", "glm-5", "", func(t *testing.T, fc Config) {
+			if fc.OpenCodeChatModel != "glm-5" || fc.OpenCodeBaseURL != "https://opencode.ai/zen/go/v1" {
+				t.Errorf("go fallback: %s @ %s", fc.OpenCodeChatModel, fc.OpenCodeBaseURL)
+			}
+		}},
+		{"ollama", "qwen3:8b", "", func(t *testing.T, fc Config) {
+			if fc.OllamaModel != "qwen3:8b" {
+				t.Errorf("ollama model = %s", fc.OllamaModel)
+			}
+		}},
+		{"ollama", "", "", func(t *testing.T, fc Config) {
+			if fc.OllamaModel != "llama3:latest" {
+				t.Errorf("ollama default model = %s", fc.OllamaModel)
+			}
+		}},
+		{"openai", "", "", func(t *testing.T, fc Config) {
+			if fc.OpenAIChatModel != defaultOpenAIModel || fc.OpenAIAPIMode != "chat_completions" {
+				t.Errorf("openai: %s %s", fc.OpenAIChatModel, fc.OpenAIAPIMode)
+			}
+		}},
+		{"codex", "", "", func(t *testing.T, fc Config) {
+			if fc.OpenAIChatModel != defaultCodexModel || fc.OpenAIAPIMode != "responses" {
+				t.Errorf("codex: %s %s", fc.OpenAIChatModel, fc.OpenAIAPIMode)
+			}
+		}},
+		{"do", "", "", func(t *testing.T, fc Config) {
+			if fc.DigitalOceanChatModel != defaultDigitalOceanModel {
+				t.Errorf("do: %s", fc.DigitalOceanChatModel)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		clearEnv(t)
+		t.Setenv("LLM_PROVIDER", "opencode")
+		t.Setenv("CHAT_MODEL", "kimi-k3")
+		t.Setenv("FALLBACK_PROVIDER", " "+strings.ToUpper(tc.provider)+" ")
+		t.Setenv("FALLBACK_CHAT_MODEL", tc.model)
+		t.Setenv("FALLBACK_COOLDOWN_SEC", "60")
+		if tc.baseEnv != "" {
+			t.Setenv("OPENCODE_BASE_URL", tc.baseEnv)
+		}
+		c := Load()
+		fcs := c.FallbackChatConfigs()
+		if len(fcs) != 1 || fcs[0].Provider != tc.provider || c.FallbackCooldownSec != 60 {
+			t.Fatalf("%s: configs=%d cooldown=%v", tc.provider, len(fcs), c.FallbackCooldownSec)
+		}
+		fc := fcs[0]
+		if c.Provider != "opencode" || c.OpenCodeChatModel != "kimi-k3" {
+			t.Fatalf("%s: primary config changed: %s %s", tc.provider, c.Provider, c.OpenCodeChatModel)
+		}
+		tc.check(t, fc)
+	}
+}
+
+func TestFallbackChainConfig(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("LLM_PROVIDER", "opencode")
+	t.Setenv("FALLBACK_PROVIDER", "opencode-zen, Ollama")
+	t.Setenv("FALLBACK_CHAT_MODEL", ",qwen3:8b")
+	fcs := Load().FallbackChatConfigs()
+	if len(fcs) != 2 {
+		t.Fatalf("configs = %d", len(fcs))
+	}
+	if fcs[0].Provider != "opencode-zen" || fcs[0].OpenCodeChatModel != defaultOpenCodeZenModel {
+		t.Errorf("first: %s %s", fcs[0].Provider, fcs[0].OpenCodeChatModel)
+	}
+	if fcs[1].Provider != "ollama" || fcs[1].OllamaModel != "qwen3:8b" {
+		t.Errorf("second: %s %s", fcs[1].Provider, fcs[1].OllamaModel)
+	}
+	// Fewer models than providers: the rest get defaults.
+	t.Setenv("FALLBACK_CHAT_MODEL", "")
+	if fcs := Load().FallbackChatConfigs(); fcs[1].OllamaModel != "llama3:latest" {
+		t.Errorf("default ollama model = %s", fcs[1].OllamaModel)
+	}
+}
+
+func TestBackgroundAlertsGuardSTTConfig(t *testing.T) {
+	clearEnv(t)
+	c := Load()
+	if _, ok := c.BackgroundChatConfig(); ok {
+		t.Error("background configured by default")
+	}
+	if !slices.Equal(c.AlertQuotaThresholds, []float64{80, 95}) || !c.AlertFallback || c.AlertChat() != "" {
+		t.Errorf("alert defaults: %v %v %q", c.AlertQuotaThresholds, c.AlertFallback, c.AlertChat())
+	}
+	if c.SchedulerQuotaGuardPct != 0 || c.SchedulerQuotaGuardAction != "fallback" {
+		t.Errorf("guard defaults: %v %q", c.SchedulerQuotaGuardPct, c.SchedulerQuotaGuardAction)
+	}
+	if c.STTBaseURL != "" || c.STTModel != "whisper-1" || c.STTTimeoutSec != 120 {
+		t.Errorf("stt defaults: %q %q %v", c.STTBaseURL, c.STTModel, c.STTTimeoutSec)
+	}
+
+	t.Setenv("LLM_PROVIDER", "opencode")
+	t.Setenv("BACKGROUND_PROVIDER", "Ollama")
+	t.Setenv("BACKGROUND_CHAT_MODEL", "qwen3:4b")
+	t.Setenv("NOTIFY_TELEGRAM_DEFAULT_CHAT", "111")
+	t.Setenv("ALERT_QUOTA_THRESHOLDS", "95, 50%, junk, -3")
+	t.Setenv("ALERT_FALLBACK", "off")
+	t.Setenv("SCHEDULER_QUOTA_GUARD_PCT", "90")
+	t.Setenv("SCHEDULER_QUOTA_GUARD_ACTION", " SKIP ")
+	t.Setenv("STT_BASE_URL", "https://api.groq.com/openai/v1/")
+	t.Setenv("STT_MODEL", "whisper-large-v3")
+	c = Load()
+	bc, ok := c.BackgroundChatConfig()
+	if !ok || bc.Provider != "ollama" || bc.OllamaModel != "qwen3:4b" || c.Provider != "opencode" {
+		t.Errorf("background: %v %s %s", ok, bc.Provider, bc.OllamaModel)
+	}
+	if !slices.Equal(c.AlertQuotaThresholds, []float64{50, 95}) || c.AlertFallback {
+		t.Errorf("alerts: %v %v", c.AlertQuotaThresholds, c.AlertFallback)
+	}
+	if c.AlertChat() != "111" {
+		t.Errorf("alert chat falls back to the notify default: %q", c.AlertChat())
+	}
+	t.Setenv("ALERT_TELEGRAM_CHAT", "222")
+	if Load().AlertChat() != "222" {
+		t.Error("ALERT_TELEGRAM_CHAT not preferred")
+	}
+	if c.SchedulerQuotaGuardPct != 90 || c.SchedulerQuotaGuardAction != "skip" {
+		t.Errorf("guard: %v %q", c.SchedulerQuotaGuardPct, c.SchedulerQuotaGuardAction)
+	}
+	if c.STTBaseURL != "https://api.groq.com/openai/v1" || c.STTModel != "whisper-large-v3" {
+		t.Errorf("stt: %q %q", c.STTBaseURL, c.STTModel)
 	}
 }

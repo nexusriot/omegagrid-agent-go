@@ -132,3 +132,19 @@ func TestWarmToolIndexEmbedsCatalogueOnce(t *testing.T) {
 		t.Fatal("warm ran with retrieval off")
 	}
 }
+
+// With BackgroundChat set, extraction runs there and leaves Chat alone.
+func TestAutoMemoryUsesBackgroundChat(t *testing.T) {
+	mem, _ := newEmbedMemory(t)
+	main := &mockLLM{responses: []string{`{"facts": ["from the main model"]}`}}
+	bg := &mockLLM{responses: []string{`{"facts": ["User runs web1"]}`}}
+	svc := &Service{Memory: mem, Chat: main, BackgroundChat: bg}
+	svc.extractAndStoreMemories(1, "", "q", "answer")
+	hits, _, _ := mem.ListMemoriesFilter(memory.ListFilter{}, 10, 0)
+	if len(hits) != 1 || hits[0].Text != "User runs web1" {
+		t.Fatalf("stored %+v", hits)
+	}
+	if main.idx != 0 || bg.idx != 1 {
+		t.Fatalf("main calls %d, background calls %d", main.idx, bg.idx)
+	}
+}

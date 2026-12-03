@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +89,10 @@ func newTestBot(t *testing.T, f *fakeTelegram, auth *AuthStore, gatewayURL strin
 		sessions:   map[int64]int{},
 		sem:        make(chan struct{}, maxConcurrentHandlers),
 		chatLocks:  map[int64]*chatLock{},
+		showCost:   true,
+		memPages:   map[int64][]string{},
+		fileURL:    func(string) (string, error) { return "", errors.New("no file server in this test") },
+		token:      "test-token",
 	}
 }
 

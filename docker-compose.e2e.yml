@@ -5,7 +5,8 @@
 #   mockllm         deterministic Ollama stand-in (chat + embeddings)
 #   gateway         the real gateway image, built from docker/gateway.Dockerfile
 #   gateway-locked  same image with the playground and MCP switched off, so the
-#                   config flags are proven to reach the router
+#                   config flags are proven to reach the router; it also carries
+#                   the 5-hour cap and scheduler quota guard
 #   runner          the compiled e2e test binary
 #
 # The network is `internal: true`: containers can talk to each other and to
@@ -71,6 +72,13 @@ services:
       SKILL_SSH_ENABLED: "false"
       PLAYGROUND_DISABLED: "false"
       MCP_SERVER_DISABLED: "false"
+      # Fallback chain and speech-to-text, both served by mockllm. Cooldown 0
+      # so a test that fails the primary does not leave it skipped for the
+      # tests after it.
+      FALLBACK_PROVIDER: ollama
+      FALLBACK_CHAT_MODEL: e2e-fallback
+      FALLBACK_COOLDOWN_SEC: "0"
+      STT_BASE_URL: http://mockllm:11434/v1
     volumes:
       - gateway-data:/app/data
 
@@ -92,6 +100,14 @@ services:
       SCHEDULER_TICK_SEC: "60"
       PLAYGROUND_DISABLED: "true"
       MCP_SERVER_DISABLED: "true"
+      # Quota guard: TestSchedulerQuotaGuardUsesFallback spends 60% of this
+      # 5-hour cap, then a scheduled prompt task must run on the fallback.
+      # No STT_BASE_URL here: /api/transcribe answers 503.
+      FALLBACK_PROVIDER: ollama
+      FALLBACK_CHAT_MODEL: e2e-fallback
+      FALLBACK_COOLDOWN_SEC: "0"
+      OPENCODE_LIMIT_5H: "10"
+      SCHEDULER_QUOTA_GUARD_PCT: "50"
     volumes:
       - gateway-locked-data:/app/data
 

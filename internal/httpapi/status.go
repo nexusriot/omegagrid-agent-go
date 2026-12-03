@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
+	"github.com/nexusriot/omegagrid-agent-go/internal/quota"
 	"github.com/nexusriot/omegagrid-agent-go/internal/version"
 )
 
@@ -35,8 +36,54 @@ type chatStatus struct {
 	Error  string  `json:"error,omitempty"`
 }
 
+// tierStatus is one model of the fallback chain.
+type tierStatus struct {
+	Model    string  `json:"model"`
+	Role     string  `json:"role"` // primary | fallback
+	Cooling  bool    `json:"cooling"`
+	UntilSec float64 `json:"until_s,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
+}
+
+// fallbackStatus is the fallback chain's state, when one is configured.
+type fallbackStatus struct {
+	Active     bool         `json:"active"`  // a fallback serves instead of the primary
+	Serving    string       `json:"serving"` // model the next call goes to first
+	Forced     bool         `json:"forced"`  // pinned to the fallbacks by /model
+	Served     int64        `json:"served"`
+	LastAgoSec float64      `json:"last_ago_s,omitempty"`
+	Chain      []tierStatus `json:"chain"`
+}
+
+func (d *Deps) fallbackStatus(now time.Time) *fallbackStatus {
+	f, ok := d.Chat.(*llm.FallbackChat)
+	if !ok {
+		return nil
+	}
+	s := f.State()
+	out := &fallbackStatus{Active: s.Active, Serving: s.ServingModel, Forced: s.Forced, Served: s.Served}
+	if !s.LastServed.IsZero() {
+		out.LastAgoSec = now.Sub(s.LastServed).Seconds()
+	}
+	for i, t := range s.Tiers {
+		ts := tierStatus{Model: t.Model, Role: "fallback", Cooling: t.Cooling, Reason: t.Reason}
+		if i == 0 {
+			ts.Role = "primary"
+		}
+		if t.Cooling {
+			ts.UntilSec = t.Until.Sub(now).Seconds()
+		}
+		out.Chain = append(out.Chain, ts)
+	}
+	return out
+}
+
 func (d *Deps) chatStatus(now time.Time) chatStatus {
-	st := chatStatus{Model: d.Chat.Model(), State: "unknown"}
+	model := d.Chat.Model()
+	if f, ok := d.Chat.(*llm.FallbackChat); ok {
+		model = f.Primary().Model() // the "main model" line is the primary's
+	}
+	st := chatStatus{Model: model, State: "unknown"}
 	sr, ok := d.Chat.(llm.StatusReporter)
 	if !ok {
 		return st
@@ -56,25 +103,16 @@ func (d *Deps) chatStatus(now time.Time) chatStatus {
 }
 
 func (d *Deps) usageWindows(now time.Time) ([]usageWindow, error) {
-	windows := []usageWindow{
-		{Name: "5h", Label: "5-hour", Seconds: 5 * 3600, Limit: d.Cfg.OpenCodeLimit5H},
-		{Name: "weekly", Label: "weekly", Seconds: 7 * 86400, Limit: d.Cfg.OpenCodeLimitWeekly},
-		{Name: "monthly", Label: "monthly", Seconds: 30 * 86400, Limit: d.Cfg.OpenCodeLimitMonthly},
+	us, err := quota.Compute(d.Memory, d.Cfg, now)
+	if err != nil {
+		return nil, err
 	}
-	for i := range windows {
-		w := &windows[i]
-		since := float64(now.Add(-time.Duration(w.Seconds)*time.Second).UnixMilli()) / 1000
-		t, err := d.Memory.LLMUsageSince(since)
-		if err != nil {
-			return nil, err
-		}
-		w.Calls, w.Used, w.Tokens = t.Calls, t.Allowance, t.PromptTokens+t.CompletionTokens
-		if w.Limit > 0 {
-			w.HasLimit = true
-			w.Percent = w.Used / w.Limit * 100
-		}
+	out := make([]usageWindow, 0, len(us))
+	for _, u := range us {
+		out = append(out, usageWindow{Name: u.Name, Label: u.Label, Seconds: u.Seconds, Calls: u.Calls,
+			Used: u.Used, Limit: u.Limit, Percent: u.Percent, HasLimit: u.HasLimit, Tokens: u.Tokens})
 	}
-	return windows, nil
+	return out, nil
 }
 
 func (d *Deps) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -90,6 +128,9 @@ func (d *Deps) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if embedErr != nil {
 		out["embed_error"] = embedErr.Error()
 	}
+	if fb := d.fallbackStatus(now); fb != nil {
+		out["fallback"] = fb
+	}
 	windows, err := d.usageWindows(now)
 	if err != nil {
 		out["usage_error"] = err.Error()
@@ -97,18 +138,10 @@ func (d *Deps) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		out["usage"] = map[string]any{
 			// allowance is only reported by the opencode relay; other
 			// providers get call and token counts only.
-			"metered": isOpenCode(d.Cfg.Provider),
+			"metered": quota.Metered(d.Cfg.Provider),
 			"scope":   "this gateway only",
 			"windows": windows,
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-func isOpenCode(provider string) bool {
-	switch provider {
-	case "opencode", "opencode-go", "opencode-zen", "zen":
-		return true
-	}
-	return false
 }

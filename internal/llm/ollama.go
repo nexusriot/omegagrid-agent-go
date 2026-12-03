@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -17,6 +19,7 @@ import (
 type OllamaChat struct {
 	callTracker
 	baseURL string
+	mu      sync.RWMutex // guards model, which SetModel rewrites
 	model   string
 	client  *http.Client
 }
@@ -29,7 +32,11 @@ func NewOllamaChat(baseURL, model string, timeoutSec float64) *OllamaChat {
 	}
 }
 
-func (o *OllamaChat) Model() string   { return o.model }
+func (o *OllamaChat) Model() string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.model
+}
 func (o *OllamaChat) BaseURL() string { return o.baseURL }
 
 func (o *OllamaChat) CompleteJSON(messages []Message) (string, float64, error) {
@@ -40,7 +47,7 @@ func (o *OllamaChat) CompleteJSON(messages []Message) (string, float64, error) {
 func (o *OllamaChat) CompleteJSONContext(ctx context.Context, messages []Message) (string, float64, error) {
 	t0 := time.Now()
 	payload := map[string]any{
-		"model":    o.model,
+		"model":    o.Model(),
 		"messages": messages,
 		"stream":   false,
 		"format":   "json",
@@ -93,7 +100,7 @@ func (o *OllamaChat) postChat(ctx context.Context, payload map[string]any) (raw 
 		return nil, 0, fmt.Errorf("ollama read body: %w", err)
 	}
 	if resp.StatusCode < 400 {
-		reportUsage(ctx, raw, o.model, o.usageRecorder())
+		reportUsage(ctx, raw, o.Model(), o.usageRecorder())
 	}
 	return raw, resp.StatusCode, nil
 }
@@ -126,4 +133,57 @@ func truncate(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// SetModel implements ModelSetter.
+func (o *OllamaChat) SetModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return errors.New("model is required")
+	}
+	o.mu.Lock()
+	o.model = model
+	o.mu.Unlock()
+	return nil
+}
+
+// ListModels implements ModelLister via GET /api/tags.
+func (o *OllamaChat) ListModels(ctx context.Context) ([]string, error) {
+	var out struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := getJSON(ctx, o.client, o.baseURL+"/api/tags", nil, &out); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(out.Models))
+	for _, m := range out.Models {
+		names = append(names, m.Name)
+	}
+	return names, nil
+}
+
+// getJSON GETs url into out, with optional headers.
+func getJSON(ctx context.Context, c *http.Client, url string, hdr func(*http.Request), out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if hdr != nil {
+		hdr(req)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := readBody(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	return json.Unmarshal(raw, out)
 }

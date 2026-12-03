@@ -48,6 +48,7 @@ internal/
     runs.go             GET /api/runs, /api/runs/{id}, /api/runs/stats, /api/tools/rank
   llm/                  Ollama + OpenAI chat clients (chat_completions & responses), native tool calling
                         opencode.go reuses OpenAIChat for the opencode Zen relay
+                        fallback.go chains primary → fallback models (FALLBACK_PROVIDER), per-tier cooldown
   mcp/                  MCP server (/mcp) + client for remote MCP servers (JSON-RPC 2.0)
   memory/               In-process history (SQLite) + vector store (chromem-go)
     client.go           Public API — CreateSession / AddMemory / SearchMemory / …
@@ -57,6 +58,9 @@ internal/
     vector.go           chromem-go store: dedup, namespaces, expiry, edit, export/import
     embeddings.go       Ollama (3-endpoint fallback) + OpenAI embeddings clients
   observability/        Mark-based timer (surfaces in RunResult.Meta)
+  quota/                Usage ledger summed over the 5h / 7d / 30d windows vs OPENCODE_LIMIT_*
+  alerts/               Operator alerts to Telegram: fallback / recovery / outage, quota thresholds
+  stt/                  Speech-to-text client (OpenAI-compatible /audio/transcriptions)
   version/              The release version (one place; see Versioning)
   scheduler/            SQLite store + run history, cron matcher, runner (retries, prompt tasks), schedule_task
   skills/               In-process skill registry
@@ -99,7 +103,7 @@ internal/
   telegram/             Bot poller, command handlers, SQLite auth allowlist
 test/e2e/               End-to-end suite — drives a running gateway over HTTP
   e2e_test.go           Build tag `e2e`; imports no project packages
-  mockllm/              Deterministic Ollama stand-in (chat queue + embeddings)
+  mockllm/              Deterministic Ollama stand-in (chat queue, embeddings, tags, STT, scripted failures)
 web/                    React frontend — built by frontend container, served by nginx
   src/
     api/                TypeScript REST client, SSE stream helper, API types
@@ -970,7 +974,9 @@ Commands (plain text that is not a `/command` is sent to the agent as a question
 | `/ask <question>` | Ask the agent explicitly (answer is suffixed with model + step count) |
 | `/new` | Start a new session |
 | `/skills` | List available skills |
-| `/health` | Gateway and embeddings status, the chat model's last call, and (opencode) how much of the 5-hour / weekly / monthly allowance this gateway has used |
+| `/health` | Gateway and embeddings status, the chat model's last call, the fallback chain's state, and (opencode) how much of the 5-hour / weekly / monthly allowance this gateway has used |
+| `/model` | Show the provider, main model and fallback chain. `/model list` lists the provider's models; `/model <name> [force]` switches the main model until restart; `/model fallback on\|off` pins calls to the fallback chain or releases it. Switching is admin-only while auth is on |
+| `/memory` | List what the agent remembers in this conversation's namespace (newest 15); `/memory search <text>`; `/memory forget <n\|id>` (n from the last list). In the shared namespace only the admin can forget while auth is on |
 | `/auth_add <telegram_id>` | Admin only — allow a user |
 | `/auth_list` | Admin only — list allowed users |
 
@@ -987,6 +993,17 @@ memories a conversation sees: `shared` (default — everyone shares one memory),
 namespace. Long answers are split into
 messages of at most 4000 UTF-16 code units (Telegram's own unit, in which an
 emoji counts twice). Replies are plain text — no Markdown parse mode is set.
+
+The bot registers its commands with Telegram on start, so they appear in the
+`/` menu. **Voice messages** are transcribed by the gateway (`STT_BASE_URL`),
+echoed back as `🎙 <text>` and answered like a typed question. **Photos,
+documents and audio files** (up to the Bot API's 20 MB) are stored in the
+gateway workspace under `uploads/telegram/<chat id>/` and the agent is asked
+about them — the caption is the question, otherwise it describes the file —
+so its workspace file skills can open them (needs `SKILL_WORKSPACE_DIR`).
+Each answer ends with a cost footer such as `· ≈0.4% of 5h · via fallback
+qwen3:8b` (token count when no 5-hour cap is set); `TELEGRAM_SHOW_COST=false`
+hides it.
 
 ## Security
 
@@ -1152,6 +1169,19 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `OPENCODE_CHAT_MODEL` | `kimi-k2.7-code` | opencode chat model (`claude-sonnet-5` on the `zen` tier) |
 | `OPENCODE_SESSION_ID` | random per process | Value for the mandatory `x-opencode-session` header. Pin it to share one prompt-cache lane across processes |
 | `OPENCODE_TIMEOUT` | `120` | opencode request timeout (seconds) |
+| `FALLBACK_PROVIDER` | — | Comma-separated fallback chain (`ollama`, `openai`, `codex`, `digitalocean`, `opencode`, `opencode-zen`), e.g. `opencode-zen,ollama`. When the primary fails after its own retries, each entry is tried in order; each uses that provider's own key/URL variables. Unset = no fallback |
+| `FALLBACK_CHAT_MODEL` | provider default | Positional models for the chain (`,qwen3:8b` = default model for the first entry, `qwen3:8b` for the second). Startup fails if two tiers resolve to the same provider + model |
+| `FALLBACK_COOLDOWN_SEC` | `300` | A model that failed is skipped this long before it is tried again (0 = always try in order). When every tier is cooling, all are still tried |
+| `BACKGROUND_PROVIDER` / `BACKGROUND_CHAT_MODEL` | — | Separate (cheaper) model for background work — auto-memory fact extraction. Unset = the main chat client |
+| `ALERT_TELEGRAM_CHAT` | `NOTIFY_TELEGRAM_DEFAULT_CHAT` | Chat for operator alerts (sent with `TELEGRAM_BOT_TOKEN`). No token or chat = alerts off |
+| `ALERT_QUOTA_THRESHOLDS` | `80,95` | Percentages of `OPENCODE_LIMIT_*` that trigger a quota alert, once per crossing per window. Empty = no quota alerts |
+| `ALERT_FALLBACK` | `true` | Alert when the chain switches to a fallback, when the main model recovers, and when every model fails |
+| `SCHEDULER_QUOTA_GUARD_PCT` | `0` | When the 5-hour window is at or above this percent (needs `OPENCODE_LIMIT_5H`), scheduled prompt tasks avoid the main model. 0 = off |
+| `SCHEDULER_QUOTA_GUARD_ACTION` | `fallback` | `fallback` runs guarded tasks on the fallback chain only (falls back to `skip` without a chain); `skip` skips them with an error in the task history |
+| `STT_BASE_URL` | — | OpenAI-compatible speech-to-text base URL (`…/v1`) for Telegram voice messages. Unset = voice is declined |
+| `STT_API_KEY` | — | Bearer key for `STT_BASE_URL` |
+| `STT_MODEL` | `whisper-1` | Transcription model |
+| `STT_TIMEOUT` | `120` | Transcription timeout (seconds) |
 | `OPENCODE_LIMIT_5H` / `OPENCODE_LIMIT_WEEKLY` / `OPENCODE_LIMIT_MONTHLY` | `0` | Go-plan caps, in the units of the relay's per-response `usage.opencode.allowance`; `/health` divides the allowance summed over rolling 5-hour / 7-day / 30-day windows by them (0 = show the amount used, no percentage). Counts this gateway's calls only |
 | `EMBED_PROVIDER` | `{LLM_PROVIDER}` | Embeddings backend, when it should differ from the chat provider. `opencode` serves no embeddings, so with it unset embeddings fall back to Ollama; set it when no Ollama is reachable |
 | `AGENT_DB` | `{DATA_DIR}/agent_memory.sqlite3` | Conversation history database |
@@ -1220,6 +1250,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `BOT_ADMIN_ID` | `0` | Telegram user ID of the admin (required while auth is enabled) |
 | `BOT_AUTH_DB` | `/app/data/telegram_auth.sqlite3` | Telegram allowlist database |
 | `BOT_MEMORY_SCOPE` | `shared` | Memory namespace per conversation: `shared`, `user` (per Telegram user) or `chat` (per chat) |
+| `TELEGRAM_SHOW_COST` | `true` | Append the per-run cost / fallback footer to bot answers |
 | `GATEWAY_URL` | `http://127.0.0.1:8000` | Telegram bot → gateway base URL |
 | `GATEWAY_API_TOKEN` | — | When set, `/api/*` and `/mcp` require `Authorization: Bearer <token>` (`/health` stays open). The Telegram bot and `omega` remote mode send it automatically |
 | `CORS_ALLOWED_ORIGINS` | — | Comma-separated origins allowed to call the API cross-origin (`*` = any). Empty = same-origin only |

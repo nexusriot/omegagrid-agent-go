@@ -423,3 +423,32 @@ func replacementModel(status int, raw []byte) string {
 	}
 	return ""
 }
+
+// SetModel implements ModelSetter.
+func (o *OpenAIChat) SetModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return errors.New("model is required")
+	}
+	o.mu.Lock()
+	o.model = model
+	o.mu.Unlock()
+	return nil
+}
+
+// ListModels implements ModelLister via the OpenAI-compatible GET /models.
+func (o *OpenAIChat) ListModels(ctx context.Context) ([]string, error) {
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := getJSON(ctx, o.client, o.baseURL+"/models", o.authHeaders, &out); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(out.Data))
+	for _, m := range out.Data {
+		ids = append(ids, m.ID)
+	}
+	return ids, nil
+}

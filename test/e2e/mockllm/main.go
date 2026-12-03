@@ -10,11 +10,18 @@
 //	POST /api/embed       → {"embeddings":[[...]]}
 //	POST /v1/embeddings   → {"data":[{"embedding":[...]}]}     (fallback order
 //	POST /api/embeddings  → {"embedding":[...]}                 in memory/embeddings.go)
+//	GET  /api/tags        → the model list (/api/model?list=1)
+//	POST /v1/audio/transcriptions → {"text":"transcript of <file> (<n> bytes)"}
+//	                        (STT_BASE_URL, for /api/transcribe)
 //
 // plus a control API the tests drive it through:
 //
-//	POST /__control/script   {"replies":["<raw model text>", ...]}  — set the reply
-//	                         queue and clear recorded traffic
+//	POST /__control/script   {"replies":["<raw model text>", ...],
+//	                          "fail_models":["<model>"], "allowance": 1.5}
+//	                         — set the reply queue, the models whose chat calls
+//	                         answer 503 (fallback tests) and the
+//	                         usage.opencode.allowance each reply reports (quota
+//	                         tests), and clear recorded traffic
 //	GET  /__control/requests → every chat request seen since the last script,
 //	                         so a test can assert what the agent actually sent
 //	POST /__control/reset    — clear queue and history
@@ -35,6 +42,7 @@ import (
 	"flag"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -71,7 +79,13 @@ type server struct {
 	served  int
 	chats   []chatRequest
 	embeds  []string
+	// failModels answer 503 to chat calls; allowance is reported per reply.
+	failModels map[string]bool
+	allowance  float64
 }
+
+// mockModels is what GET /api/tags lists.
+var mockModels = []string{"e2e-model", "e2e-fallback", "e2e-alt"}
 
 func main() {
 	addr := flag.String("addr", envOr("MOCKLLM_ADDR", ":11434"), "listen address")
@@ -83,6 +97,14 @@ func main() {
 	mux.HandleFunc("/api/embed", s.handleEmbed)
 	mux.HandleFunc("/v1/embeddings", s.handleEmbedOpenAI)
 	mux.HandleFunc("/api/embeddings", s.handleEmbedLegacy)
+	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, _ *http.Request) {
+		models := make([]map[string]any, 0, len(mockModels))
+		for _, m := range mockModels {
+			models = append(models, map[string]any{"name": m, "model": m})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"models": models})
+	})
+	mux.HandleFunc("/v1/audio/transcriptions", handleTranscribe)
 	mux.HandleFunc("/__control/script", s.handleScript)
 	mux.HandleFunc("/__control/requests", s.handleRequests)
 	mux.HandleFunc("/__control/reset", s.handleReset)
@@ -106,6 +128,12 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.chats = append(s.chats, req)
+	if s.failModels[req.Model] {
+		s.mu.Unlock()
+		http.Error(w, `{"error":"mockllm: model `+req.Model+` is scripted to fail"}`, http.StatusServiceUnavailable)
+		return
+	}
+	allowance := s.allowance
 	reply := defaultReply
 	if s.served < len(s.replies) {
 		reply = s.replies[s.served]
@@ -130,10 +158,35 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		msg = map[string]any{"role": "assistant", "content": "", "tool_calls": calls}
 	}
+	resp := map[string]any{
+		"model":             req.Model,
+		"message":           msg,
+		"done":              true,
+		"prompt_eval_count": 100,
+		"eval_count":        20,
+	}
+	if allowance > 0 {
+		resp["usage"] = map[string]any{"opencode": map[string]any{"allowance": allowance}}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleTranscribe is a deterministic speech-to-text backend: it names the
+// uploaded file and its size, so a test can see the audio arrived intact.
+func handleTranscribe(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "file field is required", http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+	n, _ := io.Copy(io.Discard, f)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model":   req.Model,
-		"message": msg,
-		"done":    true,
+		"text": fmt.Sprintf("transcript of %s (%d bytes, model %s)", hdr.Filename, n, r.FormValue("model")),
 	})
 }
 
@@ -203,7 +256,9 @@ func (s *server) handleEmbedLegacy(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleScript(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Replies []string `json:"replies"`
+		Replies    []string `json:"replies"`
+		FailModels []string `json:"fail_models"`
+		Allowance  float64  `json:"allowance"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -214,6 +269,11 @@ func (s *server) handleScript(w http.ResponseWriter, r *http.Request) {
 	s.served = 0
 	s.chats = nil
 	s.embeds = nil
+	s.failModels = map[string]bool{}
+	for _, m := range body.FailModels {
+		s.failModels[m] = true
+	}
+	s.allowance = body.Allowance
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": len(body.Replies)})
 }
@@ -239,6 +299,8 @@ func (s *server) handleReset(w http.ResponseWriter, _ *http.Request) {
 	s.served = 0
 	s.chats = nil
 	s.embeds = nil
+	s.failModels = nil
+	s.allowance = 0
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

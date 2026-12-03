@@ -152,3 +152,29 @@ func TestClientsImplementStatusInterfaces(t *testing.T) {
 		}
 	}
 }
+
+func TestOllamaSetAndListModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			_, _ = w.Write([]byte(`{"models":[{"name":"qwen3:8b"},{"name":"llama3:latest"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	c := NewOllamaChat(srv.URL, "llama3:latest", 5)
+	names, err := c.ListModels(context.Background())
+	if err != nil || strings.Join(names, ",") != "qwen3:8b,llama3:latest" {
+		t.Fatalf("names %v err %v", names, err)
+	}
+	if err := SetModel(c, "qwen3:8b"); err != nil || c.Model() != "qwen3:8b" {
+		t.Fatalf("SetModel: %v %s", err, c.Model())
+	}
+	if err := c.SetModel(""); err == nil {
+		t.Fatal("empty model accepted")
+	}
+	bad := NewOllamaChat(srv.URL+"/nope", "m", 5)
+	if _, err := bad.ListModels(context.Background()); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("404 list: %v", err)
+	}
+}

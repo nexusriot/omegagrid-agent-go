@@ -15,6 +15,33 @@ tags (`0.7.0`, no `v` prefix). The version lives in one place,
   `OPENCODE_LIMIT_5H` / `_WEEKLY` / `_MONTHLY` set, show a percentage of the
   plan; other providers show calls and tokens. Backed by a new `llm_usage`
   table (one row per completion, kept 45 days).
+- **Fallback chain** (`FALLBACK_PROVIDER=opencode-zen,ollama`, positional
+  `FALLBACK_CHAT_MODEL`, `FALLBACK_COOLDOWN_SEC`): when the primary provider
+  fails after its own retries, each fallback is tried in order; a failed model
+  is skipped for the cooldown. Cancelled calls and "tools unsupported" replies
+  never fall back; a fallback without native tools switches only the current
+  run to the JSON envelope. Runs it served carry `meta.model_fallback: true`
+  and the model name; `/api/status` and Telegram `/health` show the chain.
+- **Operator alerts** to Telegram (`ALERT_TELEGRAM_CHAT`, else
+  `NOTIFY_TELEGRAM_DEFAULT_CHAT`): model fallback, recovery and full outage
+  (`ALERT_FALLBACK`), and quota windows crossing `ALERT_QUOTA_THRESHOLDS`
+  (default 80,95 % of `OPENCODE_LIMIT_*`), once per crossing.
+- **Scheduler quota guard** (`SCHEDULER_QUOTA_GUARD_PCT`,
+  `SCHEDULER_QUOTA_GUARD_ACTION`): above the 5-hour threshold scheduled prompt
+  tasks run on the fallback chain only, or are skipped.
+- **Background model** (`BACKGROUND_PROVIDER`, `BACKGROUND_CHAT_MODEL`) for
+  auto-memory extraction, so housekeeping stays off the main allowance.
+- **Runtime model switching**: `GET/POST /api/model` and Telegram `/model`
+  (show, list, switch until restart, pin/release the fallback chain).
+- **Telegram `/memory`**: list, search and forget memories in the
+  conversation's namespace.
+- **Telegram media**: voice messages are transcribed (`STT_BASE_URL`, any
+  OpenAI-compatible `/audio/transcriptions`; new `POST /api/transcribe`) and
+  answered; photos, documents and audio files are stored in the workspace
+  (new `POST /api/files`) and handed to the agent.
+- **Telegram command menu** registered at start, and a **per-run cost
+  footer** under answers (`· ≈0.4% of 5h · via fallback qwen3:8b`;
+  `TELEGRAM_SHOW_COST=false` hides it). Runs carry `meta.cost`.
 
 ## 0.7.0 — 2026-11-18
 

@@ -91,7 +91,11 @@ func (s *Service) extractAndStoreMemories(sid int, namespace, query, answer stri
 	prompt := fmt.Sprintf(extractionPromptTemplate, maxFacts,
 		truncate(query, 4000), truncate(answer, 8000))
 
-	raw, _, err := s.Chat.CompleteJSON([]llm.Message{{Role: "user", Content: prompt}})
+	chat := s.Chat
+	if s.BackgroundChat != nil {
+		chat = s.BackgroundChat
+	}
+	raw, _, err := chat.CompleteJSON([]llm.Message{{Role: "user", Content: prompt}})
 	if err != nil {
 		log.Printf("auto-memory: llm call failed: %v", err)
 		return

@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nexusriot/omegagrid-agent-go/internal/config"
 	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
@@ -153,10 +155,55 @@ func TestStatusReportsUsageError(t *testing.T) {
 	}
 }
 
-func TestIsOpenCode(t *testing.T) {
-	for p, want := range map[string]bool{"opencode": true, "opencode-go": true, "opencode-zen": true, "zen": true, "openai": false, "ollama": false, "": false} {
-		if isOpenCode(p) != want {
-			t.Errorf("isOpenCode(%q) = %v", p, !want)
-		}
+// downChat always fails, standing in for a primary provider that is down.
+type downChat struct{ plainChat }
+
+func (downChat) CompleteJSON([]llm.Message) (string, float64, error) {
+	return "", 0, errors.New("status 503")
+}
+func (downChat) Model() string { return "kimi-k3" }
+
+func TestStatusReportsFallback(t *testing.T) {
+	d := newTestDeps(t)
+	f := llm.NewFallbackChat(downChat{}, time.Minute, plainChat{})
+	d.Chat = f
+	h := NewRouter(d)
+
+	_, out := doJSON(t, h, "GET", "/api/status", "")
+	fb := out["fallback"].(map[string]any)
+	chain := fb["chain"].([]any)
+	if fb["serving"] != "kimi-k3" || fb["active"] != false || fb["served"] != float64(0) || len(chain) != 2 ||
+		chain[1].(map[string]any)["model"] != "llama3" || chain[1].(map[string]any)["role"] != "fallback" {
+		t.Fatalf("standby fallback = %v", fb)
+	}
+	if out["chat"].(map[string]any)["model"] != "kimi-k3" {
+		t.Fatalf("chat = %v", out["chat"])
+	}
+
+	if _, _, err := f.CompleteJSON([]llm.Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, out = doJSON(t, h, "GET", "/api/status", "")
+	fb = out["fallback"].(map[string]any)
+	primary := fb["chain"].([]any)[0].(map[string]any)
+	if fb["active"] != true || fb["serving"] != "llama3" || fb["served"] != float64(1) ||
+		primary["cooling"] != true || primary["reason"] != "status 503" {
+		t.Fatalf("active fallback = %v", fb)
+	}
+	if u := primary["until_s"].(float64); u <= 0 || u > 60 {
+		t.Fatalf("until_s = %v", u)
+	}
+	if fb["last_ago_s"] == nil {
+		t.Fatalf("last_ago_s missing: %v", fb)
+	}
+	// The main-model line keeps naming the primary while the fallback serves.
+	if out["chat"].(map[string]any)["model"] != "kimi-k3" {
+		t.Fatalf("chat during fallback = %v", out["chat"])
+	}
+
+	// Without a fallback the key is absent.
+	d.Chat = plainChat{}
+	if _, out := doJSON(t, NewRouter(d), "GET", "/api/status", ""); out["fallback"] != nil {
+		t.Fatalf("fallback reported without one: %v", out["fallback"])
 	}
 }

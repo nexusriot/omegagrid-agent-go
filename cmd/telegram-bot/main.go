@@ -79,6 +79,10 @@ func main() {
 		log.Fatalf("bot init: %v", err)
 	}
 	bot.SetMemoryScope(os.Getenv("BOT_MEMORY_SCOPE"))
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("TELEGRAM_SHOW_COST"))) {
+	case "0", "false", "no", "off":
+		bot.SetShowCost(false)
+	}
 	log.Printf("omegagrid telegram bot %s starting (gateway %s)", version.Version, gatewayURL)
 	bot.Run()
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/nexusriot/omegagrid-agent-go/internal/memory"
 	"github.com/nexusriot/omegagrid-agent-go/internal/scheduler"
 	"github.com/nexusriot/omegagrid-agent-go/internal/skills"
+	"github.com/nexusriot/omegagrid-agent-go/internal/stt"
 	"github.com/nexusriot/omegagrid-agent-go/internal/version"
 )
 
@@ -37,6 +38,9 @@ type Deps struct {
 	Scheduler *scheduler.Store
 	// Runner executes run-now requests; nil disables that route (503).
 	Runner *scheduler.Runner
+
+	// STT transcribes voice uploads (POST /api/transcribe); nil = 503.
+	STT *stt.Client
 
 	// ToolProvider backs the MCP server endpoint. When nil or disabled by
 	// config, the /mcp route is not mounted.
@@ -71,6 +75,10 @@ func NewRouter(d Deps) http.Handler {
 		r.Delete("/sessions/{sid}", d.handleDeleteSession)
 		r.Get("/stats/usage", d.handleUsage)
 		r.Get("/status", d.handleStatus)
+		r.Get("/model", d.handleGetModel)
+		r.Post("/model", d.handleSetModel)
+		r.Post("/files", d.handleFileUpload)
+		r.Post("/transcribe", d.handleTranscribe)
 
 		r.Post("/memory/add", d.handleMemoryAdd)
 		r.Post("/memory/search", d.handleMemorySearch)
@@ -129,7 +137,7 @@ func limitBody(n int64) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// The import route applies its own, larger cap (maxImportBytes);
 			// a MaxBytesReader cannot be widened once wrapped.
-			if r.Body != nil && r.URL.Path != "/api/memory/import" {
+			if r.Body != nil && r.URL.Path != "/api/memory/import" && r.URL.Path != "/api/files" && r.URL.Path != "/api/transcribe" {
 				r.Body = http.MaxBytesReader(w, r.Body, n)
 			}
 			next.ServeHTTP(w, r)

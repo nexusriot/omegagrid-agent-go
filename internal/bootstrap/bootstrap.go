@@ -16,11 +16,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/nexusriot/omegagrid-agent-go/internal/agent"
+	"github.com/nexusriot/omegagrid-agent-go/internal/alerts"
 	"github.com/nexusriot/omegagrid-agent-go/internal/bookmark"
 	"github.com/nexusriot/omegagrid-agent-go/internal/config"
 	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
 	"github.com/nexusriot/omegagrid-agent-go/internal/mcp"
 	"github.com/nexusriot/omegagrid-agent-go/internal/memory"
+	"github.com/nexusriot/omegagrid-agent-go/internal/quota"
 	"github.com/nexusriot/omegagrid-agent-go/internal/scheduler"
 	"github.com/nexusriot/omegagrid-agent-go/internal/search"
 	"github.com/nexusriot/omegagrid-agent-go/internal/skills"
@@ -109,24 +111,41 @@ func New(cfg config.Config) (*Services, func(), error) {
 	if err := ensureDataDirs(cfg); err != nil {
 		return nil, nil, err
 	}
-	chat, err := BuildChat(cfg)
+	chat, err := BuildChatWithFallback(cfg)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	var background llm.ChatClient
+	if bc, ok := cfg.BackgroundChatConfig(); ok {
+		if background, err = BuildChat(bc); err != nil {
+			return nil, nil, fmt.Errorf("background provider %q: %w", cfg.BackgroundProvider, err)
+		}
+		log.Printf("llm: background work (auto-memory) on %s", background.Model())
 	}
 
 	mem, err := memory.New(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Every completion — agent run or not — lands in the usage ledger that
-	// /api/status sums into the subscription windows.
-	if rec, ok := chat.(llm.UsageRecording); ok {
-		rec.SetUsageRecorder(func(u llm.Usage) {
-			_ = mem.AddLLMUsage(memory.LLMUsage{
-				Model: u.Model, PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
-				Allowance: u.Allowance, ListCost: u.ListCost, BillingSource: u.BillingSource,
-			})
+	alerter := alerts.New(cfg, mem)
+	// Every completion — agent run or not, main or background client — lands
+	// in the usage ledger that /api/status sums into the subscription windows,
+	// and may cross a quota-alert threshold.
+	record := func(u llm.Usage) {
+		_ = mem.AddLLMUsage(memory.LLMUsage{
+			Model: u.Model, PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+			Allowance: u.Allowance, ListCost: u.ListCost, BillingSource: u.BillingSource,
 		})
+		alerter.CheckQuota()
+	}
+	for _, c := range []llm.ChatClient{chat, background} {
+		if rec, ok := c.(llm.UsageRecording); ok {
+			rec.SetUsageRecorder(record)
+		}
+	}
+	if fc, ok := chat.(*llm.FallbackChat); ok && alerter != nil {
+		fc.OnEvent(alerter.FallbackEvent)
 	}
 
 	sk, err := skills.New(cfg)
@@ -199,6 +218,8 @@ func New(cfg config.Config) (*Services, func(), error) {
 		Memory:          mem,
 		Skills:          sk,
 		Chat:            chat,
+		BackgroundChat:  background,
+		Limit5H:         cfg.OpenCodeLimit5H,
 		NativeSkills:    native,
 		ContextTail:     cfg.ContextTail,
 		MemoryHits:      cfg.MemoryHits,
@@ -223,17 +244,7 @@ func New(cfg config.Config) (*Services, func(), error) {
 	}
 
 	// Prompt tasks run a whole agent query on each fire.
-	runner.SetAgent(func(ctx context.Context, prompt string) (string, error) {
-		steps := cfg.AgentMaxSteps
-		if steps <= 0 {
-			steps = 25
-		}
-		res, err := ag.RunContext(ctx, agent.RunRequest{Query: prompt, MaxSteps: steps, Unattended: true})
-		if err != nil {
-			return "", err
-		}
-		return res.Answer, nil
-	})
+	runner.SetAgent(promptTaskRunner(cfg, mem, chat, ag.RunContext))
 
 	svc := &Services{
 		Chat:         chat,
@@ -254,6 +265,81 @@ func New(cfg config.Config) (*Services, func(), error) {
 	}
 
 	return svc, cleanup, nil
+}
+
+// promptTaskRunner is the scheduler's AgentFunc: the quota guard, then one
+// unattended agent run.
+func promptTaskRunner(cfg config.Config, src quota.Source, chat llm.ChatClient,
+	run func(context.Context, agent.RunRequest) (*agent.RunResult, error)) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, prompt string) (string, error) {
+		ctx, err := quotaGuard(ctx, cfg, src, chat)
+		if err != nil {
+			return "", err
+		}
+		steps := cfg.AgentMaxSteps
+		if steps <= 0 {
+			steps = 25
+		}
+		res, err := run(ctx, agent.RunRequest{Query: prompt, MaxSteps: steps, Unattended: true})
+		if err != nil {
+			return "", err
+		}
+		return res.Answer, nil
+	}
+}
+
+// quotaGuard applies SCHEDULER_QUOTA_GUARD_PCT to one prompt task: below the
+// threshold (or with the guard off, or the 5-hour cap unknown) ctx is
+// returned unchanged; at or above it the task either runs on the fallback
+// chain only (action "fallback", when a chain exists) or is skipped with an
+// error that names the guard.
+func quotaGuard(ctx context.Context, cfg config.Config, src quota.Source, chat llm.ChatClient) (context.Context, error) {
+	if cfg.SchedulerQuotaGuardPct <= 0 {
+		return ctx, nil
+	}
+	pct, ok, err := quota.Percent5H(src, cfg, time.Now())
+	if err != nil || !ok || pct < cfg.SchedulerQuotaGuardPct {
+		return ctx, nil // an unreadable ledger must not stop scheduled work
+	}
+	if fc, isChain := chat.(*llm.FallbackChat); isChain && cfg.SchedulerQuotaGuardAction != "skip" && len(fc.Clients()) > 1 {
+		log.Printf("scheduler: 5-hour window at %.0f%%; running the prompt task on the fallback chain", pct)
+		return llm.WithSkipPrimary(ctx), nil
+	}
+	return ctx, fmt.Errorf("skipped by the quota guard: 5-hour window at %.0f%% (SCHEDULER_QUOTA_GUARD_PCT=%g)",
+		pct, cfg.SchedulerQuotaGuardPct)
+}
+
+// BuildChatWithFallback builds the primary chat client and, when
+// FALLBACK_PROVIDER lists providers, chains their clients behind it.
+func BuildChatWithFallback(cfg config.Config) (llm.ChatClient, error) {
+	chat, err := BuildChat(cfg)
+	if err != nil {
+		return nil, err
+	}
+	fcs := cfg.FallbackChatConfigs()
+	if len(fcs) == 0 {
+		return chat, nil
+	}
+	seen := map[string]bool{chat.BaseURL() + "|" + chat.Model(): true}
+	var chain []llm.ChatClient
+	var names []string
+	for _, fc := range fcs {
+		c, err := BuildChat(fc)
+		if err != nil {
+			return nil, fmt.Errorf("fallback provider %q: %w", fc.Provider, err)
+		}
+		key := c.BaseURL() + "|" + c.Model()
+		if seen[key] {
+			return nil, fmt.Errorf("fallback provider %q resolves to %s at %s, already in the chain; set FALLBACK_CHAT_MODEL",
+				fc.Provider, c.Model(), c.BaseURL())
+		}
+		seen[key] = true
+		chain = append(chain, c)
+		names = append(names, c.Model())
+	}
+	cooldown := time.Duration(cfg.FallbackCooldownSec * float64(time.Second))
+	log.Printf("llm: fallback chain %s → %s (cooldown %s)", chat.Model(), strings.Join(names, " → "), cooldown)
+	return llm.NewFallbackChat(chat, cooldown, chain...), nil
 }
 
 // BuildChat constructs the LLM chat client from cfg.

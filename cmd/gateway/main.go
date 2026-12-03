@@ -15,6 +15,7 @@ import (
 	"github.com/nexusriot/omegagrid-agent-go/internal/bootstrap"
 	"github.com/nexusriot/omegagrid-agent-go/internal/config"
 	"github.com/nexusriot/omegagrid-agent-go/internal/httpapi"
+	"github.com/nexusriot/omegagrid-agent-go/internal/stt"
 	"github.com/nexusriot/omegagrid-agent-go/internal/version"
 )
 
@@ -36,6 +37,7 @@ func main() {
 		Scheduler:    svc.Sched,
 		Runner:       svc.Runner,
 		ToolProvider: svc.ToolProvider,
+		STT:          stt.New(cfg.STTBaseURL, cfg.STTAPIKey, cfg.STTModel, cfg.STTTimeoutSec),
 	}
 
 	// baseCtx parents every request context; cancelling it on SIGTERM tells

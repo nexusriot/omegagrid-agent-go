@@ -42,6 +42,33 @@ func TestFormatStatus(t *testing.T) {
 			want: []string{"status: degraded", "Memory: embeddings down: connection refused"},
 		},
 		{
+			name: "fallback active",
+			raw: `{"ok":true,"chat":{"model":"kimi-k3","state":"error","ago_s":40,"error":"status 503"},
+				"fallback":{"active":true,"serving":"qwen3:8b","served":3,"chain":[
+					{"model":"kimi-k3","role":"primary","cooling":true,"until_s":250},
+					{"model":"sonnet","role":"fallback","cooling":true,"until_s":250},
+					{"model":"qwen3:8b","role":"fallback"}]}}`,
+			want: []string{"status: degraded", "Main model kimi-k3: ERROR",
+				"Fallback sonnet → qwen3:8b: ACTIVE, serving qwen3:8b, main model retried in 4m"},
+		},
+		{
+			name: "fallback standby",
+			raw: `{"ok":true,"chat":{"model":"kimi-k3","state":"ok","ago_s":5},"fallback":{"active":false,"serving":"kimi-k3","served":12,
+				"chain":[{"model":"kimi-k3","role":"primary"},{"model":"qwen3:8b","role":"fallback"}]}}`,
+			want: []string{"status: ok", "Fallback qwen3:8b: standby (12 calls served since start)"},
+		},
+		{
+			name: "fallback pinned",
+			raw: `{"ok":true,"chat":{"model":"kimi-k3","state":"ok","ago_s":5},"fallback":{"active":true,"forced":true,"serving":"qwen3:8b",
+				"chain":[{"model":"kimi-k3","role":"primary"},{"model":"qwen3:8b","role":"fallback"}]}}`,
+			want: []string{"Fallback qwen3:8b: PINNED, serving qwen3:8b"},
+		},
+		{
+			name: "usage ledger unreadable, model unknown",
+			raw:  `{"ok":true,"usage_error":"database is locked","chat":{"state":"unknown"}}`,
+			want: []string{"Usage: unavailable: database is locked", "Main model (unknown): no calls since gateway start"},
+		},
+		{
 			name: "gateway unreachable",
 			err:  errors.New("dial tcp: connection refused"),
 			want: []string{"status: down", "gateway unreachable: dial tcp: connection refused"},

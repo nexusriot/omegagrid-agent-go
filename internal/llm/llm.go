@@ -9,6 +9,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -189,4 +190,33 @@ func (t *callTracker) noteCall(ctx context.Context, err error) {
 	t.mu.Lock()
 	t.last, t.hasLast = st, true
 	t.mu.Unlock()
+}
+
+// ModelSetter is implemented by clients whose model can change at runtime
+// (the Telegram /model command).
+type ModelSetter interface {
+	SetModel(model string) error
+}
+
+// SetModel switches c's model, when c supports it.
+func SetModel(c ChatClient, model string) error {
+	ms, ok := c.(ModelSetter)
+	if !ok {
+		return fmt.Errorf("%T cannot switch models at runtime", c)
+	}
+	return ms.SetModel(model)
+}
+
+// ModelLister is implemented by clients that can list the models their
+// provider serves.
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]string, error)
+}
+
+// ReportUsageForTest hands u to ctx's usage sink, as a completion would. For
+// tests of code that consumes usage (the agent's run cost) with fake clients.
+func ReportUsageForTest(ctx context.Context, u Usage) {
+	if fn, _ := ctx.Value(usageSinkKey{}).(func(Usage)); fn != nil {
+		fn(u)
+	}
 }

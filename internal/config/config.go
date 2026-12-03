@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -65,6 +66,45 @@ type Config struct {
 	OpenCodeLimit5H      float64
 	OpenCodeLimitWeekly  float64
 	OpenCodeLimitMonthly float64
+	// openCodeBaseExplicit records whether OPENCODE_BASE_URL was set, so a
+	// fallback on the other opencode tier gets that tier's default URL.
+	openCodeBaseExplicit bool
+
+	// Fallback chain: when the primary provider fails (after its own
+	// retries), the call goes to each FallbackProviders entry in order; a
+	// client that failed is skipped for FallbackCooldownSec. Empty disables
+	// it. FallbackChatModels is positional (an empty entry = that provider's
+	// default). Credentials and URLs come from each provider's own variables.
+	FallbackProviders   []string
+	FallbackChatModels  []string
+	FallbackCooldownSec float64
+
+	// Background model: auto-memory fact extraction runs on this provider /
+	// model instead of the main chat client. Empty = the main client.
+	BackgroundProvider  string
+	BackgroundChatModel string
+
+	// Alerts go to AlertTelegramChat (default NOTIFY_TELEGRAM_DEFAULT_CHAT)
+	// through TELEGRAM_BOT_TOKEN. AlertQuotaThresholds are percentages of the
+	// OPENCODE_LIMIT_* windows; AlertFallback announces fallback switches,
+	// recoveries and outages.
+	AlertTelegramChat    string
+	AlertQuotaThresholds []float64
+	AlertFallback        bool
+
+	// Scheduler quota guard: when the 5-hour window is at or above
+	// SchedulerQuotaGuardPct (0 = off), prompt tasks either run on the
+	// fallback chain ("fallback") or are skipped ("skip").
+	SchedulerQuotaGuardPct    float64
+	SchedulerQuotaGuardAction string
+
+	// Speech-to-text for Telegram voice messages: an OpenAI-compatible
+	// /audio/transcriptions endpoint (OpenAI, Groq, faster-whisper-server...).
+	// Empty STTBaseURL disables it.
+	STTBaseURL    string
+	STTAPIKey     string
+	STTModel      string
+	STTTimeoutSec float64
 
 	// Memory / vector store
 	AgentDB              string
@@ -217,6 +257,20 @@ func Load() Config {
 		OpenCodeLimit5H:           atofOr(os.Getenv("OPENCODE_LIMIT_5H"), 0),
 		OpenCodeLimitWeekly:       atofOr(os.Getenv("OPENCODE_LIMIT_WEEKLY"), 0),
 		OpenCodeLimitMonthly:      atofOr(os.Getenv("OPENCODE_LIMIT_MONTHLY"), 0),
+		FallbackProviders:         lowerAll(splitCSV(os.Getenv("FALLBACK_PROVIDER"))),
+		FallbackChatModels:        splitPositional(os.Getenv("FALLBACK_CHAT_MODEL")),
+		FallbackCooldownSec:       atofOr(os.Getenv("FALLBACK_COOLDOWN_SEC"), 300),
+		BackgroundProvider:        strings.ToLower(strings.TrimSpace(os.Getenv("BACKGROUND_PROVIDER"))),
+		BackgroundChatModel:       strings.TrimSpace(os.Getenv("BACKGROUND_CHAT_MODEL")),
+		AlertTelegramChat:         strings.TrimSpace(os.Getenv("ALERT_TELEGRAM_CHAT")),
+		AlertQuotaThresholds:      parsePercents(getOr(os.Getenv("ALERT_QUOTA_THRESHOLDS"), "80,95")),
+		AlertFallback:             !isFalsy(os.Getenv("ALERT_FALLBACK")),
+		SchedulerQuotaGuardPct:    atofOr(os.Getenv("SCHEDULER_QUOTA_GUARD_PCT"), 0),
+		SchedulerQuotaGuardAction: strings.ToLower(getOr(strings.TrimSpace(os.Getenv("SCHEDULER_QUOTA_GUARD_ACTION")), "fallback")),
+		STTBaseURL:                strings.TrimRight(strings.TrimSpace(os.Getenv("STT_BASE_URL")), "/"),
+		STTAPIKey:                 strings.TrimSpace(os.Getenv("STT_API_KEY")),
+		STTModel:                  getOr(strings.TrimSpace(os.Getenv("STT_MODEL")), "whisper-1"),
+		STTTimeoutSec:             atofOr(os.Getenv("STT_TIMEOUT"), 120),
 		EmbedProvider:             strings.ToLower(strings.TrimSpace(os.Getenv("EMBED_PROVIDER"))),
 		SkillHTTPTimeout:          atofOr(os.Getenv("SKILL_HTTP_TIMEOUT"), 30),
 		SkillShellEnabled:         isTruthy(os.Getenv("SKILL_SHELL_ENABLED")),
@@ -331,6 +385,7 @@ func Load() Config {
 		openCodeBase = "https://opencode.ai/zen/v1"
 	}
 	c.OpenCodeBaseURL = strings.TrimRight(getOr(os.Getenv("OPENCODE_BASE_URL"), openCodeBase), "/")
+	c.openCodeBaseExplicit = os.Getenv("OPENCODE_BASE_URL") != ""
 
 	if c.EmbedProvider == "" {
 		c.EmbedProvider = c.Provider
@@ -345,6 +400,110 @@ func Load() Config {
 	c.SkillOpenAPIAuth = openAPIPerName(c.SkillOpenAPI, "AUTH")
 	c.SkillOpenAPIBaseURL = openAPIPerName(c.SkillOpenAPI, "BASE_URL")
 	return c
+}
+
+// FallbackChatConfigs returns one config per fallback provider, in chain
+// order, each re-pointed at that provider with its model resolved.
+func (c Config) FallbackChatConfigs() []Config {
+	out := make([]Config, 0, len(c.FallbackProviders))
+	for i, p := range c.FallbackProviders {
+		m := ""
+		if i < len(c.FallbackChatModels) {
+			m = c.FallbackChatModels[i]
+		}
+		out = append(out, c.ChatConfigFor(p, m))
+	}
+	return out
+}
+
+// BackgroundChatConfig returns the config for the background model, or ok
+// false when background work uses the main client.
+func (c Config) BackgroundChatConfig() (Config, bool) {
+	if c.BackgroundProvider == "" {
+		return Config{}, false
+	}
+	return c.ChatConfigFor(c.BackgroundProvider, c.BackgroundChatModel), true
+}
+
+// ChatConfigFor returns cfg re-pointed at provider, with its chat model
+// resolved: model when set, else the provider's default (for Ollama,
+// OLLAMA_MODEL). Switching opencode tiers also switches the default base URL
+// unless OPENCODE_BASE_URL is set.
+func (c Config) ChatConfigFor(provider, model string) Config {
+	fc := c
+	fc.Provider = provider
+	m := model
+	switch fc.Provider {
+	case "openai", "openai-codex", "codex":
+		def := defaultOpenAIModel
+		if fc.Provider != "openai" {
+			def = defaultCodexModel
+		}
+		fc.OpenAIChatModel = getOr(m, def)
+		fc.OpenAIAPIMode = "chat_completions"
+		if strings.Contains(strings.ToLower(fc.OpenAIChatModel), "codex") {
+			fc.OpenAIAPIMode = "responses"
+		}
+	case "digitalocean", "do":
+		fc.DigitalOceanChatModel = getOr(m, defaultDigitalOceanModel)
+	case "opencode", "opencode-go", "opencode-zen", "zen":
+		zen := fc.Provider == "opencode-zen" || fc.Provider == "zen"
+		def, base := defaultOpenCodeGoModel, "https://opencode.ai/zen/go/v1"
+		if zen {
+			def, base = defaultOpenCodeZenModel, "https://opencode.ai/zen/v1"
+		}
+		fc.OpenCodeChatModel = getOr(m, def)
+		if !c.openCodeBaseExplicit {
+			fc.OpenCodeBaseURL = base
+		}
+	default:
+		if m != "" {
+			fc.OllamaModel = m
+		}
+	}
+	return fc
+}
+
+// AlertChat is the Telegram chat alerts go to, or "".
+func (c Config) AlertChat() string {
+	if c.AlertTelegramChat != "" {
+		return c.AlertTelegramChat
+	}
+	return c.NotifyTelegramDefaultChat
+}
+
+// splitPositional splits a comma-separated list keeping empty entries
+// ("a,,b" → ["a" "" "b"]), so position lines up with another list.
+func splitPositional(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+func lowerAll(in []string) []string {
+	for i := range in {
+		in[i] = strings.ToLower(in[i])
+	}
+	return in
+}
+
+// parsePercents parses "80,95" into sorted percentages in (0, 100+],
+// dropping anything unparseable or non-positive.
+func parsePercents(v string) []float64 {
+	var out []float64
+	for _, p := range splitCSV(v) {
+		f, err := strconv.ParseFloat(strings.TrimSuffix(p, "%"), 64)
+		if err == nil && f > 0 {
+			out = append(out, f)
+		}
+	}
+	sort.Float64s(out)
+	return out
 }
 
 // splitCSV splits a comma-separated env value into trimmed, non-empty entries.

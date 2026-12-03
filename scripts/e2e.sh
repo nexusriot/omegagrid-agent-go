@@ -127,6 +127,10 @@ run_host_mode() {
     AUTO_MEMORY_EXTRACT=false \
     PLAYGROUND_DISABLED=false \
     MCP_SERVER_DISABLED=false \
+    FALLBACK_PROVIDER=ollama \
+    FALLBACK_CHAT_MODEL=e2e-fallback \
+    FALLBACK_COOLDOWN_SEC=0 \
+    STT_BASE_URL="http://127.0.0.1:$HOST_MOCK_PORT/v1" \
     "$HOST_TMP/bin/gateway" >"$HOST_TMP/gateway.log" 2>&1 &
   GATEWAY_PID=$!
 

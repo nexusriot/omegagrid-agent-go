@@ -23,7 +23,11 @@ type runTrace struct {
 	llmCalls     int
 	promptTok    int64
 	complTok     int64
+	allowance    float64 // summed usage.opencode.allowance
 	approvalWait time.Duration
+	// servedBy is the fallback model that answered any of the run's LLM
+	// calls; empty while the primary served them all.
+	servedBy string
 }
 
 func (st *runState) addDebug(line string) {
@@ -49,12 +53,46 @@ func (st *runState) llmContext(ctx context.Context) context.Context {
 	st.mu.Lock()
 	st.trace.llmCalls++
 	st.mu.Unlock()
+	ctx = llm.WithServedSink(ctx, func(model string) {
+		st.mu.Lock()
+		st.trace.servedBy = model
+		st.mu.Unlock()
+	})
 	return llm.WithUsageSink(ctx, func(u llm.Usage) {
 		st.mu.Lock()
 		st.trace.promptTok += u.PromptTokens
 		st.trace.complTok += u.CompletionTokens
+		st.trace.allowance += u.Allowance
 		st.mu.Unlock()
 	})
+}
+
+// costMeta is the run's meta.cost: its tokens and, on opencode, the
+// allowance it used and (with limit5H) that as a share of the 5-hour window.
+// nil when the backend reported nothing.
+func (st *runState) costMeta(limit5H float64) map[string]any {
+	st.mu.Lock()
+	t := st.trace
+	st.mu.Unlock()
+	if t.promptTok == 0 && t.complTok == 0 && t.allowance == 0 {
+		return nil
+	}
+	out := map[string]any{"prompt_tokens": t.promptTok, "completion_tokens": t.complTok}
+	if t.allowance > 0 {
+		out["allowance"] = t.allowance
+		if limit5H > 0 {
+			out["percent_5h"] = t.allowance / limit5H * 100
+		}
+	}
+	return out
+}
+
+// fallbackModel returns the fallback model that served any of the run's LLM
+// calls, or "".
+func (st *runState) fallbackModel() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.trace.servedBy
 }
 
 // noteOffered snapshots the skills the prompt lists.
@@ -94,7 +132,7 @@ func (s *Service) recordRun(st *runState, outcome string, steps int, runErr erro
 		DurationMS:       time.Since(t.started).Milliseconds(),
 		Query:            t.query,
 		Namespace:        st.namespace,
-		Model:            s.Chat.Model(),
+		Model:            nonempty(t.servedBy, s.Chat.Model()),
 		ToolMode:         "envelope",
 		Retrieval:        nonempty(st.retrieval, "off"),
 		Offered:          t.firstOffered,

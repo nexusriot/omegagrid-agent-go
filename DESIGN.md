@@ -78,6 +78,8 @@ omegagrid-agent-go/
 │   │   ├── chat.go              #   POST /api/query, /api/query/stream
 │   │   ├── health.go            #   GET /health
 │   │   ├── status.go            #   GET /api/status (Telegram /health)
+│   │   ├── model.go             #   GET/POST /api/model — runtime model switch, fallback pin
+│   │   ├── files.go             #   POST /api/files (workspace uploads), POST /api/transcribe (STT)
 │   │   ├── history.go           #   sessions new/list/search/rename/delete, messages, usage stats
 │   │   ├── memory.go            #   memory add/search/list/get/update/delete, namespaces, export/import
 │   │   ├── scheduler.go         #   scheduler task CRUD, run-now, run history
@@ -94,7 +96,8 @@ omegagrid-agent-go/
 │   │   ├── tools.go             #   Native tool calling (ToolChatClient) for Ollama + OpenAI
 │   │   ├── ollama.go            #   Ollama /api/chat client
 │   │   ├── openai.go            #   OpenAI chat_completions + responses client
-│   │   └── opencode.go          #   opencode Zen relay — OpenAIChat + session header
+│   │   ├── opencode.go          #   opencode Zen relay — OpenAIChat + session header
+│   │   └── fallback.go          #   FallbackChat — ordered fallback chain, per-tier cooldown, events
 │   ├── memory/
 │   │   ├── client.go            #   Public API — CreateSession / AddMemory / SearchMemory / ListMemories / GetMemory / DeleteMemory / AddInvocation / …
 │   │   ├── history.go           #   SQLite sessions + messages + usage aggregation (modernc.org/sqlite, no CGO)
@@ -152,14 +155,20 @@ omegagrid-agent-go/
 │   │   ├── markdown/            #   Markdown skill loader + pipeline executor
 │   │   │   └── loader.go        #     YAML frontmatter parser, {{placeholder}} resolution
 │   │   └── netguard/            #   SSRF guard — vets every outbound skill dial after DNS
+│   ├── quota/quota.go           # llm_usage ledger over 5h / 7d / 30d windows vs OPENCODE_LIMIT_*
+│   ├── alerts/alerts.go         # Operator alerts to Telegram: fallback / recovered / outage, quota thresholds
+│   ├── stt/stt.go               # Speech-to-text client (OpenAI-compatible /audio/transcriptions)
 │   └── telegram/
 │       ├── agent_client.go      #   Calls gateway /api/query[/stream]
+│       ├── gateway_api.go       #   Calls /api/model, /api/memory, /api/files, /api/transcribe
+│       ├── commands.go          #   Command menu (SetMyCommands), /model, /memory, cost footer
+│       ├── media.go             #   Voice (transcribed), photos, documents, audio → workspace + agent
 │       ├── approvals.go         #   Inline-button approvals
 │       ├── auth.go              #   SQLite-backed Telegram user allowlist
 │       └── bot.go               #   Update poller + command handlers
 ├── test/e2e/                    # End-to-end suite — drives a running gateway over HTTP
 │   ├── e2e_test.go              #   Build tag `e2e`; imports no project packages
-│   └── mockllm/main.go          #   Deterministic Ollama stand-in (chat queue + embeddings)
+│   └── mockllm/main.go          #   Deterministic Ollama stand-in (chat queue, embeddings, tags, STT, scripted failures)
 ├── web/                         # React frontend (Vite + TypeScript + Tailwind)
 │   ├── package.json
 │   ├── test/                    #   node --test suites (cron.test.mjs, stream.test.mjs; load.mjs loader)
@@ -235,6 +244,11 @@ All configuration is environment-driven, matching the original `.env` pattern.
 | Frontend | `FRONTEND_PORT` | 80 (Docker Compose only) |
 | LLM | `LLM_PROVIDER`, `CHAT_MODEL`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_CHAT_MODEL`, `OPENAI_TIMEOUT`, `OPENAI_API_MODE`, `OPENAI_REASONING_EFFORT`, `OPENAI_TEMPERATURE` | ollama, —, `http://127.0.0.1:11434`, `llama3:latest`, 120s, —, `https://api.openai.com/v1`, `gpt-4o-mini` (`gpt-5.3-codex` for `openai-codex`), 120s, auto, — (omitted), 0.2 |
 | LLM (DigitalOcean) | `DIGITALOCEAN_API_KEY`, `DIGITALOCEAN_BASE_URL`, `DIGITALOCEAN_CHAT_MODEL`, `DIGITALOCEAN_EMBED_MODEL`, `DIGITALOCEAN_TIMEOUT` | —, `https://inference.do-ai.run/v1`, `meta-llama/Llama-3.3-70B-Instruct`, `qwen3-embedding-0.6b`, 120s |
+| LLM fallback | `FALLBACK_PROVIDER` (comma-separated chain), `FALLBACK_CHAT_MODEL` (positional), `FALLBACK_COOLDOWN_SEC` | off, provider default, 300s |
+| Background LLM | `BACKGROUND_PROVIDER`, `BACKGROUND_CHAT_MODEL` | off (main chat client), provider default |
+| Alerts | `ALERT_TELEGRAM_CHAT`, `ALERT_QUOTA_THRESHOLDS`, `ALERT_FALLBACK` | `NOTIFY_TELEGRAM_DEFAULT_CHAT`, `80,95`, true |
+| Scheduler quota guard | `SCHEDULER_QUOTA_GUARD_PCT`, `SCHEDULER_QUOTA_GUARD_ACTION` | 0 (off), `fallback` |
+| Speech-to-text | `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL`, `STT_TIMEOUT` | off, —, `whisper-1`, 120s |
 | LLM (opencode) | `OPENCODE_API_KEY` (fallbacks `OPENCODE_GO_API_KEY`, `OPENCODE_ZEN_API_KEY`), `OPENCODE_BASE_URL`, `OPENCODE_CHAT_MODEL`, `OPENCODE_SESSION_ID`, `OPENCODE_TIMEOUT`, `OPENCODE_LIMIT_5H` / `_WEEKLY` / `_MONTHLY` | —, tier-dependent, tier-dependent, random per process, 120s, 0 (unknown) |
 | Agent | `AGENT_DB`, `AGENT_CONTEXT_TAIL`, `AGENT_MEMORY_HITS`, `AGENT_MAX_STEPS`, `AGENT_PARALLEL_TOOLS`, `AGENT_MAX_PARALLEL`, `AGENT_TOOL_MODE` | `{DATA_DIR}/agent_memory.sqlite3`, 30, 5, 25, false, 4, auto |
 | Auto-memory | `AUTO_MEMORY_EXTRACT`, `AUTO_MEMORY_MAX_FACTS`, `AUTO_MEMORY_MIN_ANSWER_LEN` | false, 5, 80 |
@@ -271,6 +285,45 @@ model is `gpt-5.3-codex`, and pointing it at a non-codex model keeps
 served through the same OpenAI-compatible client in `chat_completions` mode,
 pointed at `DIGITALOCEAN_BASE_URL`.  `opencode` (aliases `opencode-go`,
 `opencode-zen`, `zen`) likewise, plus one extra request header — see §3.2.
+
+`FALLBACK_PROVIDER` (a comma-separated list) wraps the chat client in
+`llm.FallbackChat` (`bootstrap.BuildChatWithFallback`). Each tier is built by
+the same `BuildChat` from `Config.FallbackChatConfigs()`: copies of the config
+pointed at each provider with its model resolved (the positional
+`FALLBACK_CHAT_MODEL` entry, else the provider default; an opencode tier
+switch also switches the default base URL unless `OPENCODE_BASE_URL` is set).
+A call tries the tiers in order, ready ones first and cooling ones as a last
+resort; on any error except a cancelled context or `ErrToolsUnsupported` it
+moves to the next, and the failed tier is skipped for `FALLBACK_COOLDOWN_SEC`
+— its own 429/5xx retries already cost seconds per call. `Model()` names
+whichever tier is serving; `LastCall()` stays the primary's, so `/health`
+keeps reporting the main model's real state; `State()` feeds the chain block
+of `/api/status`. `OnEvent` reports transitions only — `fallback` (primary
+started failing), `recovered` (primary answered again) and `outage` (every
+tier failed) — which `internal/alerts` turns into Telegram messages. A
+fallback that lacks native tools returns `ErrFallbackToolsUnsupported`
+(wrapping `ErrToolsUnsupported`): the agent switches that run to the JSON
+envelope without latching the process off native mode. Runs record the
+serving model and `meta.model_fallback: true` through a context sink
+(`llm.WithServedSink`). `ForceFallback` (the `/model fallback on` command)
+pins calls to the fallback tiers; `WithSkipPrimary` does the same for one
+call (the scheduler quota guard). `SetModel` (`/api/model`) changes the
+primary's model in place until restart. Startup fails if two tiers resolve to
+the same model and URL, or a tier lacks its credentials.
+
+`BACKGROUND_PROVIDER` builds a second, separate client
+(`Config.BackgroundChatConfig()`) set as `agent.Service.BackgroundChat`; the
+auto-memory extractor uses it so housekeeping does not spend the main
+allowance. Both clients share one usage recorder, which writes the
+`llm_usage` ledger and calls `alerts.CheckQuota`; the check re-reads the
+ledger at most every 30 s and alerts once per `ALERT_QUOTA_THRESHOLDS`
+crossing per window, re-arming when old usage rolls out. The scheduler's
+`quotaGuard` reads the 5-hour window before each prompt task: at or above
+`SCHEDULER_QUOTA_GUARD_PCT` it runs the task with `WithSkipPrimary` (action
+`fallback` with a chain) or fails it with "skipped by the quota guard"; a
+ledger read error never blocks the task. Each run's `meta.cost` carries
+prompt/completion tokens, the summed allowance and, with `OPENCODE_LIMIT_5H`,
+its share of the 5-hour window (`percent_5h`) — the Telegram cost footer.
 
 `LLM_PROVIDER` also picks the embeddings backend, unless `EMBED_PROVIDER`
 overrides it.  The split exists because a chat provider need not serve
@@ -1557,7 +1610,11 @@ passes `r.Context()` to `Agent.RunContext`, so a client disconnect aborts the ru
 | `GET` | `/api/sessions/{sid}/messages` | `handleSessionMessages` | In-process history store; `limit` (default 200, non-positive → default), `offset` (clamped to ≥0) |
 | `PATCH` | `/api/sessions/{sid}` | `handleRenameSession` | `{title}` (≤ 200 chars); 404 when absent |
 | `DELETE` | `/api/sessions/{sid}` | `handleDeleteSession` | Deletes the session and its messages; the audit log keeps its rows |
-| `GET` | `/api/status` | `handleStatus` | Token-gated: embeddings probe, the chat client's last call (`ok` / `error` / `unknown`), and the `llm_usage` ledger summed over rolling 5h / 7d / 30d windows — opencode `allowance` against `OPENCODE_LIMIT_*` as a percentage, else calls and tokens |
+| `GET` | `/api/status` | `handleStatus` | Token-gated: embeddings probe, the chat client's last call (`ok` / `error` / `unknown`), the `llm_usage` ledger summed over rolling 5h / 7d / 30d windows — opencode `allowance` against `OPENCODE_LIMIT_*` as a percentage, else calls and tokens — and with a chain `fallback: {active, serving, forced, served, last_ago_s, chain: [{model, role, cooling, until_s, reason}]}` |
+| `GET` | `/api/model` | `handleGetModel` | Provider, primary, serving model, chain, forced; `list=1` adds the provider's models (`/models` or Ollama `/api/tags`) |
+| `POST` | `/api/model` | `handleSetModel` | `{model?, force?, fallback?: "on"\|"off"}` — switch the primary model until restart (400 with the available list when the provider does not list it, unless `force`), or pin/release the chain (409 without one) |
+| `POST` | `/api/files` | `handleFileUpload` | Multipart `file` + `dir` → `uploads/<dir>/<unix>-<name>` in `SKILL_WORKSPACE_DIR`; 20 MB per file, 507 over the workspace cap, 503 without a workspace. Exempt from the 4 MiB body cap |
+| `POST` | `/api/transcribe` | `handleTranscribe` | Multipart `file` → `{text}` via `STT_BASE_URL`; 503 when unset, 502 on backend failure |
 | `GET` | `/api/stats/usage` | `handleUsage` | `days` (default 7, max 90): queries and audited tool calls per hour (≤ 2 days) or day, plus per-skill totals |
 | `POST` | `/api/memory/add` | `handleMemoryAdd` | In-process vector store |
 | `POST` | `/api/memory/search` | `handleMemorySearch` | In-process vector store |
@@ -1664,10 +1721,17 @@ Long-polling update handler.
 | `/ask <query>` | `handleAsk` | Explicit query (shows model/steps in footer) |
 | `/new` | `handleNew` | Start fresh session |
 | `/skills` | `handleSkills` | List available skills |
-| `/health` | `handleHealth` | Formats `GET /api/status`: gateway, embeddings, usage windows, main model's last call |
+| `/health` | `handleHealth` | Formats `GET /api/status`: gateway, embeddings, usage windows, main model's last call, fallback chain state |
+| `/model [list\|<name> [force]\|fallback on\|off]` | `handleModel` | Show / list / switch the main model, pin or release the fallback chain (`/api/model`); changes admin-only while auth is on |
+| `/memory [search <q>\|forget <n\|id>]` | `handleMemory` | Review the conversation namespace's memories; forget only within it (shared namespace: admin only while auth is on) |
 | `/auth_add <id>` | `handleAuthAdd` | Admin: allowlist a Telegram user |
 | `/auth_list` | `handleAuthList` | Admin: show allowlist |
 | *(plain text)* | `handleText` | Treated as agent query |
+| *(voice / photo / document / audio)* | `handleMedia` | Voice → `/api/transcribe` → agent query; other files → `/api/files` (`uploads/telegram/<chat>/`) → agent query naming the path, caption as the question |
+
+Commands are registered with `SetMyCommands` at start for the `/` menu.
+Answers end with a cost footer built from `meta.cost` / `meta.model_fallback`
+(`TELEGRAM_SHOW_COST=false` hides it).
 
 **Progressive status updates**: when streaming, the bot edits its status
 message every 1500 ms with the current step.  Falls back to synchronous
@@ -2508,9 +2572,9 @@ it covers the seams unit tests cannot reach.
 
 | Piece | Role |
 |---|---|
-| `test/e2e/mockllm` | Stands in for Ollama. `POST /api/chat` serves replies from a queue the tests load through `POST /__control/script`; `GET /__control/requests` returns every chat request the gateway made, so a test can assert what the agent actually put in the model's context. Embeddings are a hashed bag of words — deterministic (so dedup is reproducible) and similarity-bearing (so `vector_search` returns something worth asserting on). |
-| `gateway` | The real image, configured entirely through environment variables, writing to a throwaway volume. |
-| `gateway-locked` | The same image with `PLAYGROUND_DISABLED` and `MCP_SERVER_DISABLED` set, which is how the suite proves those flags reach the router rather than just the config struct. |
+| `test/e2e/mockllm` | Stands in for Ollama. `POST /api/chat` serves replies from a queue the tests load through `POST /__control/script`; `GET /__control/requests` returns every chat request the gateway made, so a test can assert what the agent actually put in the model's context. Embeddings are a hashed bag of words — deterministic (so dedup is reproducible) and similarity-bearing (so `vector_search` returns something worth asserting on). The script can also name `fail_models` (their chat calls answer 503, for the fallback chain) and an `allowance` every reply reports as `usage.opencode.allowance` (quota windows, cost meta, the scheduler guard); every reply carries token counts. `GET /api/tags` lists `e2e-model`, `e2e-fallback`, `e2e-alt` for `/api/model`, and `POST /v1/audio/transcriptions` is the `STT_BASE_URL` backend for `/api/transcribe`. |
+| `gateway` | The real image, configured entirely through environment variables, writing to a throwaway volume; fallback chain `e2e-model → e2e-fallback` with cooldown 0, and STT pointed at mockllm. |
+| `gateway-locked` | The same image with `PLAYGROUND_DISABLED` and `MCP_SERVER_DISABLED` set, which is how the suite proves those flags reach the router rather than just the config struct. It also has `OPENCODE_LIMIT_5H=10` and `SCHEDULER_QUOTA_GUARD_PCT=50`, so the quota guard can be driven without disturbing the main gateway's tests, and no STT (503). |
 | `runner` | `go test -tags e2e -c` compiled into a binary at image-build time, so the run phase needs neither the toolchain nor the module proxy. |
 
 What only this suite can check: process boot from environment variables;

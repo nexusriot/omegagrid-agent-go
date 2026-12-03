@@ -128,6 +128,15 @@ func (cfg NotifyConfig) channels() map[string]any {
 	return map[string]any{"channels": out}
 }
 
+// SendTelegram sends one message to chat through the bot token, bypassing
+// the model-facing allowlist (NOTIFY_TELEGRAM_CHATS): the gateway's own
+// alerts go to the operator-configured ALERT_TELEGRAM_CHAT.
+func SendTelegram(ctx context.Context, token, chat, title, msg string) error {
+	cfg := NotifyConfig{TelegramToken: token, TelegramDefaultChat: chat}
+	_, err := cfg.sendTelegram(ctx, chat, title, msg)
+	return err
+}
+
 func (cfg NotifyConfig) telegramAllowed() []string {
 	allowed := slices.Clone(cfg.TelegramChats)
 	if cfg.TelegramDefaultChat != "" && !slices.Contains(allowed, cfg.TelegramDefaultChat) {

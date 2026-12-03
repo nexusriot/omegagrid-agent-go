@@ -123,9 +123,15 @@ type Skill struct {
 // Service is the agent.  It has no per-request state — all dependencies are
 // injected and reused across run() and run_stream() calls.
 type Service struct {
-	Memory          *memory.Client
-	Skills          *skills.Client
-	Chat            llm.ChatClient
+	Memory *memory.Client
+	Skills *skills.Client
+	Chat   llm.ChatClient
+	// BackgroundChat, when set, serves auto-memory extraction instead of
+	// Chat (BACKGROUND_PROVIDER), so housekeeping spends a cheaper quota.
+	BackgroundChat llm.ChatClient
+	// Limit5H is OPENCODE_LIMIT_5H; with it a run's meta.cost reports its
+	// share of the 5-hour window.
+	Limit5H         float64
 	NativeSkills    map[string]Skill // schedule_task lives here
 	ContextTail     int
 	MemoryHits      int
@@ -802,6 +808,14 @@ func (s *Service) buildMeta(st *runState, step int, fallback bool) map[string]an
 	}
 	if fallback {
 		out["fallback"] = true
+	}
+	if c := st.costMeta(s.Limit5H); c != nil {
+		out["cost"] = c
+	}
+	// The primary model failed and the fallback answered (some of) the run.
+	if m := st.fallbackModel(); m != "" {
+		out["model"] = m
+		out["model_fallback"] = true
 	}
 	return out
 }

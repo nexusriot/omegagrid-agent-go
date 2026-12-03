@@ -87,7 +87,9 @@ func (s *Service) nextMove(ctx context.Context, state *runState) (data map[strin
 			}
 			return data, raw, comp.ElapsedSec, nil
 		case errors.Is(err, llm.ErrToolsUnsupported) && !strings.EqualFold(strings.TrimSpace(s.ToolMode), "native"):
-			if !s.nativeOff.Swap(true) {
+			// Only latch when the primary model refused: a fallback standing
+			// in without tools switches this run alone.
+			if !errors.Is(err, llm.ErrFallbackToolsUnsupported) && !s.nativeOff.Swap(true) {
 				log.Printf("agent: %s rejected native tools (%v); using the JSON envelope from now on", s.Chat.Model(), err)
 			}
 			state.debug = append(state.debug, "[llm] native tools unsupported; falling back to the JSON envelope")

@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,12 +11,14 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nexusriot/omegagrid-agent-go/internal/agent"
 	"github.com/nexusriot/omegagrid-agent-go/internal/config"
 	"github.com/nexusriot/omegagrid-agent-go/internal/llm"
 	"github.com/nexusriot/omegagrid-agent-go/internal/mcp"
+	"github.com/nexusriot/omegagrid-agent-go/internal/memory"
 	"github.com/nexusriot/omegagrid-agent-go/internal/skills"
 )
 
@@ -656,5 +659,237 @@ func TestNewRecordsLLMUsage(t *testing.T) {
 	}
 	if got.Calls != 1 || got.Allowance != 1 || got.ListCost != 0.25 || got.PromptTokens != 89 || got.CompletionTokens != 1 {
 		t.Fatalf("ledger = %+v", got)
+	}
+}
+
+func TestBuildChatWithFallback(t *testing.T) {
+	base := config.Config{
+		Provider: "opencode", OpenCodeAPIKey: "k", OpenCodeBaseURL: "https://opencode.ai/zen/go/v1",
+		OpenCodeChatModel: "kimi-k3", OpenCodeTimeoutSec: 5,
+		OllamaURL: "http://127.0.0.1:11434", OllamaModel: "qwen3:8b", OllamaTimeoutSec: 5,
+		FallbackCooldownSec: 60,
+	}
+
+	chat, err := BuildChatWithFallback(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := chat.(*llm.FallbackChat); ok {
+		t.Fatal("wrapped without FALLBACK_PROVIDER")
+	}
+
+	cfg := base
+	cfg.FallbackProviders = []string{"opencode-zen", "ollama"}
+	chat, err = BuildChatWithFallback(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := chat.(*llm.FallbackChat)
+	cs := f.Clients()
+	if !ok || len(cs) != 3 || cs[0].Model() != "kimi-k3" || cs[1].Model() != "claude-sonnet-5" || cs[2].Model() != "qwen3:8b" {
+		t.Fatalf("chat = %T %v", chat, chat.Model())
+	}
+	if cs[1].BaseURL() != "https://opencode.ai/zen/v1" {
+		t.Fatalf("zen fallback base = %s", cs[1].BaseURL())
+	}
+
+	// A fallback that resolves to the primary is a configuration mistake.
+	cfg = base
+	cfg.FallbackProviders, cfg.FallbackChatModels = []string{"opencode"}, []string{"kimi-k3"}
+	if _, err := BuildChatWithFallback(cfg); err == nil || !strings.Contains(err.Error(), "FALLBACK_CHAT_MODEL") {
+		t.Fatalf("same-model fallback: %v", err)
+	}
+	// So is the same fallback twice.
+	cfg.FallbackProviders, cfg.FallbackChatModels = []string{"ollama", "ollama"}, nil
+	if _, err := BuildChatWithFallback(cfg); err == nil || !strings.Contains(err.Error(), "already in the chain") {
+		t.Fatalf("duplicate fallback: %v", err)
+	}
+
+	// A fallback missing its credentials fails startup with its name.
+	cfg = base
+	cfg.FallbackProviders = []string{"openai"}
+	if _, err := BuildChatWithFallback(cfg); err == nil || !strings.Contains(err.Error(), `fallback provider "openai"`) {
+		t.Fatalf("keyless fallback: %v", err)
+	}
+
+	// A broken primary fails before the fallback is looked at.
+	cfg = base
+	cfg.OpenCodeAPIKey, cfg.FallbackProviders = "", []string{"ollama"}
+	if _, err := BuildChatWithFallback(cfg); err == nil || !strings.Contains(err.Error(), "OPENCODE_API_KEY") {
+		t.Fatalf("keyless primary: %v", err)
+	}
+}
+
+// End to end through New(): the primary relay fails, the fallback answers,
+// and the usage ledger records the fallback's completion.
+func TestNewFallsBackAndRecords(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized) // not retried, so the test stays fast
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid credential"}}`))
+	}))
+	defer relay.Close()
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"message":{"content":"{}"},"prompt_eval_count":7,"eval_count":2}`))
+	}))
+	defer ollama.Close()
+	dir := t.TempDir()
+	cfg := config.Config{
+		DataDir: dir, Provider: "opencode",
+		OpenCodeAPIKey: "k", OpenCodeBaseURL: relay.URL, OpenCodeChatModel: "kimi-k3", OpenCodeTimeoutSec: 5,
+		FallbackProviders: []string{"ollama"}, FallbackCooldownSec: 60,
+		OllamaURL: ollama.URL, OllamaModel: "qwen3:8b", OllamaEmbedModel: "e", OllamaTimeoutSec: 2,
+		EmbedProvider: "ollama",
+		AgentDB:       filepath.Join(dir, "agent.sqlite3"), VectorDir: filepath.Join(dir, "chromem"), VectorCollection: "m",
+		SkillsDir: filepath.Join(dir, "skills"), SchedulerDB: filepath.Join(dir, "scheduler.sqlite3"),
+		DedupDistance: 0.08, SchedulerTickSec: 3600, AuditMaxBlobBytes: 65536,
+	}
+	svc, cleanup, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+	if _, _, err := svc.Chat.CompleteJSON([]llm.Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if svc.Chat.Model() != "qwen3:8b" {
+		t.Fatalf("serving model = %s, want the fallback", svc.Chat.Model())
+	}
+	got, _ := svc.Memory.LLMUsageSince(0)
+	if got.Calls != 1 || got.PromptTokens != 7 {
+		t.Fatalf("ledger = %+v", got)
+	}
+}
+
+// fakeLedger is a quota.Source with a fixed 5-hour allowance.
+type fakeLedger struct {
+	allowance float64
+	err       error
+}
+
+func (f fakeLedger) LLMUsageSince(float64) (memory.UsageTotals, error) {
+	return memory.UsageTotals{Allowance: f.allowance}, f.err
+}
+
+func TestQuotaGuard(t *testing.T) {
+	primary := llm.NewOllamaChat("http://x", "a", 1)
+	chain := llm.NewFallbackChat(primary, time.Minute, llm.NewOllamaChat("http://y", "b", 1))
+	cfg := config.Config{OpenCodeLimit5H: 10, SchedulerQuotaGuardPct: 90, SchedulerQuotaGuardAction: "fallback"}
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		cfg     func(c *config.Config)
+		ledger  fakeLedger
+		chat    llm.ChatClient
+		wantErr bool
+		skipped bool // ctx carries the skip-primary marker
+	}{
+		{"guard off", func(c *config.Config) { c.SchedulerQuotaGuardPct = 0 }, fakeLedger{allowance: 10}, chain, false, false},
+		{"below threshold", nil, fakeLedger{allowance: 8}, chain, false, false},
+		{"cap unknown", func(c *config.Config) { c.OpenCodeLimit5H = 0 }, fakeLedger{allowance: 99}, chain, false, false},
+		{"ledger error", nil, fakeLedger{err: errors.New("db")}, chain, false, false},
+		{"over, fallback chain", nil, fakeLedger{allowance: 9.5}, chain, false, true},
+		{"over, skip action", func(c *config.Config) { c.SchedulerQuotaGuardAction = "skip" }, fakeLedger{allowance: 9.5}, chain, true, false},
+		{"over, no chain", nil, fakeLedger{allowance: 9.5}, primary, true, false},
+	}
+	for _, tc := range cases {
+		c := cfg
+		if tc.cfg != nil {
+			tc.cfg(&c)
+		}
+		got, err := quotaGuard(ctx, c, tc.ledger, tc.chat)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v", tc.name, err)
+			continue
+		}
+		if tc.wantErr && !strings.Contains(err.Error(), "quota guard") {
+			t.Errorf("%s: err = %v", tc.name, err)
+		}
+		if !tc.wantErr && (got != ctx) != tc.skipped {
+			t.Errorf("%s: ctx changed = %v, want %v", tc.name, got != ctx, tc.skipped)
+		}
+	}
+}
+
+// New() builds the background client and the agent uses it.
+func TestNewWiresBackgroundChat(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{
+		DataDir: dir, Provider: "ollama", OllamaURL: "http://127.0.0.1:19999", OllamaModel: "llama3:latest",
+		OllamaEmbedModel: "e", OllamaTimeoutSec: 0.1,
+		BackgroundProvider: "ollama", BackgroundChatModel: "qwen3:4b",
+		AgentDB: filepath.Join(dir, "agent.sqlite3"), VectorDir: filepath.Join(dir, "chromem"), VectorCollection: "m",
+		SkillsDir: filepath.Join(dir, "skills"), SchedulerDB: filepath.Join(dir, "scheduler.sqlite3"),
+		DedupDistance: 0.08, SchedulerTickSec: 3600, AuditMaxBlobBytes: 65536, OpenCodeLimit5H: 7,
+	}
+	svc, cleanup, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+	if svc.Agent.BackgroundChat == nil || svc.Agent.BackgroundChat.Model() != "qwen3:4b" || svc.Agent.Limit5H != 7 {
+		t.Fatalf("background = %v, limit %v", svc.Agent.BackgroundChat, svc.Agent.Limit5H)
+	}
+	cfg.BackgroundProvider = "openai" // no key
+	if _, _, err := New(cfg); err == nil || !strings.Contains(err.Error(), `background provider "openai"`) {
+		t.Fatalf("keyless background: %v", err)
+	}
+}
+
+// The scheduler's prompt runner applies the quota guard before the agent
+// runs: over the threshold the run is served by the fallback tier (the
+// primary is never called) or skipped without running at all.
+func TestPromptTaskRunnerAppliesQuotaGuard(t *testing.T) {
+	ollama := func(answer string, hits *int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			*hits++
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": map[string]any{"role": "assistant", "content": answer}})
+		}))
+	}
+	var primaryHits, fallbackHits int
+	ps, fs := ollama("from primary", &primaryHits), ollama("from fallback", &fallbackHits)
+	defer ps.Close()
+	defer fs.Close()
+	chain := llm.NewFallbackChat(llm.NewOllamaChat(ps.URL, "main", 5), time.Minute, llm.NewOllamaChat(fs.URL, "spare", 5))
+
+	var gotReq agent.RunRequest
+	runs := 0
+	run := func(ctx context.Context, req agent.RunRequest) (*agent.RunResult, error) {
+		runs++
+		gotReq = req
+		out, _, err := llm.Complete(ctx, chain, []llm.Message{{Role: "user", Content: req.Query}})
+		return &agent.RunResult{Answer: out}, err
+	}
+	cfg := config.Config{OpenCodeLimit5H: 10, SchedulerQuotaGuardPct: 80, SchedulerQuotaGuardAction: "fallback"}
+
+	// Below the threshold: the primary answers; default step budget applies.
+	got, err := promptTaskRunner(cfg, fakeLedger{allowance: 1}, chain, run)(context.Background(), "digest")
+	if err != nil || got != "from primary" || primaryHits != 1 || fallbackHits != 0 {
+		t.Fatalf("below: %q %v primary=%d fallback=%d", got, err, primaryHits, fallbackHits)
+	}
+	if gotReq.Query != "digest" || gotReq.MaxSteps != 25 || !gotReq.Unattended {
+		t.Fatalf("request = %+v", gotReq)
+	}
+
+	// Over the threshold with a chain: the fallback answers, the primary is untouched.
+	cfg.AgentMaxSteps = 7
+	got, err = promptTaskRunner(cfg, fakeLedger{allowance: 9}, chain, run)(context.Background(), "digest")
+	if err != nil || got != "from fallback" || primaryHits != 1 || fallbackHits != 1 || gotReq.MaxSteps != 7 {
+		t.Fatalf("over: %q %v primary=%d fallback=%d steps=%d", got, err, primaryHits, fallbackHits, gotReq.MaxSteps)
+	}
+
+	// Over the threshold with action=skip: the agent never runs.
+	cfg.SchedulerQuotaGuardAction = "skip"
+	before := runs
+	if _, err := promptTaskRunner(cfg, fakeLedger{allowance: 9}, chain, run)(context.Background(), "digest"); err == nil ||
+		!strings.Contains(err.Error(), "quota guard") || runs != before {
+		t.Fatalf("skip: err=%v runs=%d→%d", err, before, runs)
+	}
+
+	// Agent errors propagate.
+	cfg.SchedulerQuotaGuardPct = 0
+	boom := func(context.Context, agent.RunRequest) (*agent.RunResult, error) { return nil, errors.New("boom") }
+	if _, err := promptTaskRunner(cfg, fakeLedger{}, chain, boom)(context.Background(), "x"); err == nil || err.Error() != "boom" {
+		t.Fatalf("agent error = %v", err)
 	}
 }

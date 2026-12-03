@@ -120,7 +120,7 @@ func (o *OllamaChat) CompleteTools(ctx context.Context, messages []Message, tool
 		}})
 	}
 	payload := map[string]any{
-		"model":    o.model,
+		"model":    o.Model(),
 		"messages": wire,
 		"tools":    specs,
 		"stream":   false,

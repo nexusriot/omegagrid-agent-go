@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -179,4 +180,27 @@ func jsonOf(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestSendTelegram(t *testing.T) {
+	var chat, text string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		chat, text = r.Form.Get("chat_id"), r.Form.Get("text")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	saved := telegramAPIBase
+	telegramAPIBase = srv.URL
+	defer func() { telegramAPIBase = saved }()
+
+	if err := SendTelegram(context.Background(), "TOK", "-100123", "Alert", "model down"); err != nil {
+		t.Fatal(err)
+	}
+	if chat != "-100123" || text != "Alert\n\nmodel down" {
+		t.Fatalf("chat %q text %q", chat, text)
+	}
+	if err := SendTelegram(context.Background(), "", "1", "", "x"); err == nil {
+		t.Fatal("sent without a token")
+	}
 }

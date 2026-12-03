@@ -11,7 +11,7 @@ Thumbs.db
 # Build output (all binaries land in ./bin via the Makefile: gateway, telegram-bot, migrate-vector, omega)
 build/
 /bin/
-# `go build ./cmd/<name>` (or ./test/mockllm) without -o drops the binary in the repo root
+# `go build ./cmd/<name>` (or ./test/e2e/mockllm) without -o drops the binary in the repo root
 /gateway
 /telegram-bot
 /migrate-vector

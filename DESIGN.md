@@ -298,9 +298,10 @@ moves to the next, and the failed tier is skipped for `FALLBACK_COOLDOWN_SEC`
 — its own 429/5xx retries already cost seconds per call. `Model()` names
 whichever tier is serving; `LastCall()` stays the primary's, so `/health`
 keeps reporting the main model's real state; `State()` feeds the chain block
-of `/api/status`. `OnEvent` reports transitions only — `fallback` (primary
-started failing), `recovered` (primary answered again) and `outage` (every
-tier failed) — which `internal/alerts` turns into Telegram messages. A
+of `/api/status`. `OnEvent` reports transitions only — `fallback` (a
+fallback answered for the failing primary, or service came back on a fallback
+after an outage), `recovered` (the primary answered again) and `outage`
+(every tier failed) — which `internal/alerts` turns into Telegram messages. A
 fallback that lacks native tools returns `ErrFallbackToolsUnsupported`
 (wrapping `ErrToolsUnsupported`): the agent switches that run to the JSON
 envelope without latching the process off native mode. Runs record the
@@ -1612,7 +1613,7 @@ passes `r.Context()` to `Agent.RunContext`, so a client disconnect aborts the ru
 | `DELETE` | `/api/sessions/{sid}` | `handleDeleteSession` | Deletes the session and its messages; the audit log keeps its rows |
 | `GET` | `/api/status` | `handleStatus` | Token-gated: embeddings probe, the chat client's last call (`ok` / `error` / `unknown`), the `llm_usage` ledger summed over rolling 5h / 7d / 30d windows — opencode `allowance` against `OPENCODE_LIMIT_*` as a percentage, else calls and tokens — and with a chain `fallback: {active, serving, forced, served, last_ago_s, chain: [{model, role, cooling, until_s, reason}]}` |
 | `GET` | `/api/model` | `handleGetModel` | Provider, primary, serving model, chain, forced; `list=1` adds the provider's models (`/models` or Ollama `/api/tags`) |
-| `POST` | `/api/model` | `handleSetModel` | `{model?, force?, fallback?: "on"\|"off"}` — switch the primary model until restart (400 with the available list when the provider does not list it, unless `force`), or pin/release the chain (409 without one) |
+| `POST` | `/api/model` | `handleSetModel` | `{model?, force?, fallback?: "on"\|"off"}` — switch the primary model until restart (400 with the available list when the provider does not list it, unless `force`), or pin/release the chain (`on`, `off`; 409 without a chain, or when the client cannot change its model) |
 | `POST` | `/api/files` | `handleFileUpload` | Multipart `file` + `dir` → `uploads/<dir>/<unix>-<name>` in `SKILL_WORKSPACE_DIR`; 20 MB per file, 507 over the workspace cap, 503 without a workspace. Exempt from the 4 MiB body cap |
 | `POST` | `/api/transcribe` | `handleTranscribe` | Multipart `file` → `{text}` via `STT_BASE_URL`; 503 when unset, 502 on backend failure |
 | `GET` | `/api/stats/usage` | `handleUsage` | `days` (default 7, max 90): queries and audited tool calls per hour (≤ 2 days) or day, plus per-skill totals |
@@ -2586,7 +2587,12 @@ from `qr_generate` to the final event with the base64 kept *out* of the model's
 context; the MCP endpoint as a separate protocol surface; audit redaction
 for a credential-handling skill; and the DNS-rebinding `hostGuard` on the real
 binary (a dotted `Host` is refused on reads and writes, the service name
-`gateway` is served).
+`gateway` is served); the fallback chain answering for a failing model and
+`/api/status` reporting it; `/api/model` listing, switching and pinning;
+`/api/files` into the workspace (read back with `file_read`) and
+`/api/transcribe`; run cost meta and usage windows from the ledger; and the
+scheduler's quota guard moving a prompt task to the fallback model (on
+`gateway-locked`).
 
 `TestNetworkIsolation` dials the public internet and requires it to fail — if
 the stack is ever given a route out, the suite says so instead of quietly

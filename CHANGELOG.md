@@ -42,6 +42,10 @@ tags (`0.7.0`, no `v` prefix). The version lives in one place,
 - **Telegram command menu** registered at start, and a **per-run cost
   footer** under answers (`· ≈0.4% of 5h · via fallback qwen3:8b`;
   `TELEGRAM_SHOW_COST=false` hides it). Runs carry `meta.cost`.
+- End-to-end tests for the fallback chain, `/api/model`, `/api/status` usage
+  and run cost, uploads and speech-to-text, and the scheduler quota guard.
+  `mockllm` can now fail chosen models, report an allowance, list models and
+  transcribe audio.
 
 ## 0.7.0 — 2026-11-18
 

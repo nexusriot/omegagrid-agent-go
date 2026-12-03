@@ -46,6 +46,9 @@ internal/
     audit.go            GET /api/invocations, GET /api/invocations/{id}, POST …/replay
     approvals.go        GET/POST /api/approvals[/{id}], history, session grants
     runs.go             GET /api/runs, /api/runs/{id}, /api/runs/stats, /api/tools/rank
+    status.go           GET /api/status (Telegram /health): last call, fallback chain, usage windows
+    model.go            GET/POST /api/model — list / switch the model, pin the fallback chain
+    files.go            POST /api/files (workspace uploads), POST /api/transcribe (speech-to-text)
   llm/                  Ollama + OpenAI chat clients (chat_completions & responses), native tool calling
                         opencode.go reuses OpenAIChat for the opencode Zen relay
                         fallback.go chains primary → fallback models (FALLBACK_PROVIDER), per-tier cooldown
@@ -268,8 +271,10 @@ Dockerfile and drives the running service over HTTP, next to a mock model, on a
 Docker network with no route off the host. It covers what unit tests cannot —
 boot from environment variables, SQLite and chromem on disk (including across a
 restart), the scheduler goroutine firing a task, SSE framing over a socket,
-image attachments, the MCP endpoint, audit redaction, and the DNS-rebinding
-Host guard on the real binary.
+image attachments, the MCP endpoint, audit redaction, the DNS-rebinding
+Host guard on the real binary, the fallback chain taking over from a failing
+model, runtime model switching, workspace uploads and speech-to-text, run cost
+and usage windows, and the scheduler's quota guard.
 
 ```bash
 make e2e                          # hermetic: real gateway image + mock LLM in Docker
@@ -291,23 +296,26 @@ Coverage, by package:
 | `internal/observability` | 100% | |
 | `internal/skills/netguard` | 95% | dial policy, redirects, NAT64/6to4 translation |
 | `internal/search` | 94% | DuckDuckGo HTML parsing driven through a fake `http.RoundTripper` |
-| `internal/llm` | 92% | Ollama, OpenAI and opencode clients against `httptest`, including native tool calls in all three API shapes, token-usage reporting and cancellation during backoff |
+| `internal/quota` | 100% | |
+| `internal/alerts` | 98% | fallback / recovery / outage messages and once-per-crossing quota alerts with a fake sender and ledger |
+| `internal/llm` | 94% | Ollama, OpenAI and opencode clients against `httptest`, including native tool calls in all three API shapes, token-usage reporting and cancellation during backoff; the fallback chain (order, cooldowns, events, pinning, concurrency) |
 | `internal/mcp` | 91% | JSON and SSE transports, both directions; notifications, `list_changed` |
-| `internal/scheduler` | 89% | two stores on one SQLite file, retries, time zones, prompt tasks, schema migration, the Telegram notice after a cron run |
-| `internal/agent` | 88% | the loop is driven end-to-end with scripted models, envelope and native; approval gate, allow-rules and session grants, run traces, tool retrieval (plus `TestRetrievalEval`), auto-memory extraction |
-| `internal/telegram` | 88% | handlers and approval buttons run against a fake Telegram API (`NewBotAPIWithAPIEndpoint`) |
-| `internal/bootstrap` | 88% | `New()` wires real stores; the MCP connection manager against a fake server that goes down, slows and changes its tools |
+| `internal/scheduler` | 90% | two stores on one SQLite file, retries, time zones, prompt tasks, schema migration, the Telegram notice after a cron run |
+| `internal/agent` | 89% | the loop is driven end-to-end with scripted models, envelope and native; approval gate, allow-rules and session grants, run traces, tool retrieval (plus `TestRetrievalEval`), auto-memory extraction (including on the background model), per-run cost meta |
+| `internal/telegram` | 91% | handlers, approval buttons, `/model`, `/memory`, voice / photo / file handling and the cost footer run against a fake Telegram API (`NewBotAPIWithAPIEndpoint`) and a fake gateway |
+| `internal/bootstrap` | 91% | `New()` wires real stores; the fallback chain, background model and the scheduler's quota guard; the MCP connection manager against a fake server that goes down, slows and changes its tools |
+| `internal/stt` | 88% | transcription against an `httptest` server (JSON and plain-text replies, errors) |
 | `internal/skills/markdown` | 87% | |
 | `internal/skills/examples` | 86% | every bundled pipeline parses and installs once |
 | `internal/skills` | 84% | `skill_creator` YAML output is loaded back and compared; argument-aware approval; the editor's source routes are covered from `internal/httpapi` |
 | `internal/skills/builtin` | 83% | everything except `weather` and `ip_info` (hardcoded third-party URLs, no seam); Prometheus, OpenAPI, IMAP and ICS calendars against local fakes; the bwrap sandbox, traceroute (real ICMP error queue), WoL and subnet sweep run on loopback; SMTP and DNS against in-test servers; third-party APIs via base-URL seams |
-| `internal/httpapi` | 80% | router-level, real stores, scripted model, a fake embeddings server; approvals, runs and tool ranking |
-| `internal/memory` | 74% | vector store with a deterministic fake embeddings client; run and approval logs; session search/rename/delete and usage stats are exercised through `internal/httpapi` |
-| `internal/bookmark` | 62% | |
+| `internal/httpapi` | 83% | router-level, real stores, scripted model, a fake embeddings server; approvals, runs and tool ranking; status, model switching, uploads and transcription |
+| `internal/memory` | 76% | vector store with a deterministic fake embeddings client; run and approval logs; session search/rename/delete and usage stats are exercised through `internal/httpapi` |
+| `internal/bookmark` | 64% | |
 | `cmd/cli` | 61% | the commands run as a subprocess (`TestMain` re-exec) against an in-process gateway, remote and local mode |
 | `cmd/gateway`, `cmd/telegram-bot`, `cmd/migrate-vector` | 0% | `main()` wrappers over `internal/` — exercised by the e2e suite instead |
 
-About 1,420 Go tests and subtests (81% of statements), plus 27 end-to-end tests.
+About 1,510 Go tests and subtests (82% of statements), plus 31 end-to-end tests.
 
 `test/e2e` carries no coverage figure: it drives the gateway from outside the
 process, so nothing it exercises is attributed to the packages under test.
@@ -821,6 +829,19 @@ omega memory import memories.jsonl          # "-" reads stdin
 omega memory delete <memory-id>
 ```
 
+## Model, status and upload API
+
+| Method | Path | What |
+|---|---|---|
+| `GET` | `/api/status` | Embeddings, the main model's last call, the fallback chain (`fallback: {active, serving, forced, served, chain: [...]}`) and usage over the 5-hour / weekly / monthly windows — the data behind Telegram `/health` |
+| `GET` | `/api/model[?list=1]` | Provider, main model, serving model, fallback chain and whether it is pinned; `list=1` adds the provider's models |
+| `POST` | `/api/model` | `{model, force?}` switches the main model until restart (400 with the available list for a name the provider does not list, unless `force`); `{fallback: "on"\|"off"}` pins calls to the fallback chain or releases it (409 without a chain) |
+| `POST` | `/api/files` | Multipart `file` (+ `dir`) → stored at `uploads/<dir>/<unix>-<name>` in the workspace; 20 MB per file, 507 over `SKILL_WORKSPACE_MAX_MB` |
+| `POST` | `/api/transcribe` | Multipart `file` → `{text}` through `STT_BASE_URL`; 503 when unset |
+
+Changes made through `/api/model` (or `/model`) are not persisted: a restart
+returns to the configured model.
+
 ## Migrating from a previous installation (Python sidecar → pure Go)
 
 If you have an existing deployment with ChromaDB vector data, run the one-shot
@@ -1000,7 +1021,8 @@ echoed back as `🎙 <text>` and answered like a typed question. **Photos,
 documents and audio files** (up to the Bot API's 20 MB) are stored in the
 gateway workspace under `uploads/telegram/<chat id>/` and the agent is asked
 about them — the caption is the question, otherwise it describes the file —
-so its workspace file skills can open them (needs `SKILL_WORKSPACE_DIR`).
+so its workspace file skills can open them (the files count against
+`SKILL_WORKSPACE_MAX_MB`).
 Each answer ends with a cost footer such as `· ≈0.4% of 5h · via fallback
 qwen3:8b` (token count when no 5-hour cap is set); `TELEGRAM_SHOW_COST=false`
 hides it.
@@ -1170,11 +1192,11 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `OPENCODE_SESSION_ID` | random per process | Value for the mandatory `x-opencode-session` header. Pin it to share one prompt-cache lane across processes |
 | `OPENCODE_TIMEOUT` | `120` | opencode request timeout (seconds) |
 | `FALLBACK_PROVIDER` | — | Comma-separated fallback chain (`ollama`, `openai`, `codex`, `digitalocean`, `opencode`, `opencode-zen`), e.g. `opencode-zen,ollama`. When the primary fails after its own retries, each entry is tried in order; each uses that provider's own key/URL variables. Unset = no fallback |
-| `FALLBACK_CHAT_MODEL` | provider default | Positional models for the chain (`,qwen3:8b` = default model for the first entry, `qwen3:8b` for the second). Startup fails if two tiers resolve to the same provider + model |
+| `FALLBACK_CHAT_MODEL` | provider default | Positional models for the chain (`,qwen3:8b` = default model for the first entry, `qwen3:8b` for the second). Startup fails if two tiers (primary included) resolve to the same model at the same URL |
 | `FALLBACK_COOLDOWN_SEC` | `300` | A model that failed is skipped this long before it is tried again (0 = always try in order). When every tier is cooling, all are still tried |
 | `BACKGROUND_PROVIDER` / `BACKGROUND_CHAT_MODEL` | — | Separate (cheaper) model for background work — auto-memory fact extraction. Unset = the main chat client |
 | `ALERT_TELEGRAM_CHAT` | `NOTIFY_TELEGRAM_DEFAULT_CHAT` | Chat for operator alerts (sent with `TELEGRAM_BOT_TOKEN`). No token or chat = alerts off |
-| `ALERT_QUOTA_THRESHOLDS` | `80,95` | Percentages of `OPENCODE_LIMIT_*` that trigger a quota alert, once per crossing per window. Empty = no quota alerts |
+| `ALERT_QUOTA_THRESHOLDS` | `80,95` | Percentages of `OPENCODE_LIMIT_*` that trigger a quota alert, once per crossing per window. `0` or `off` disables them (empty keeps the default) |
 | `ALERT_FALLBACK` | `true` | Alert when the chain switches to a fallback, when the main model recovers, and when every model fails |
 | `SCHEDULER_QUOTA_GUARD_PCT` | `0` | When the 5-hour window is at or above this percent (needs `OPENCODE_LIMIT_5H`), scheduled prompt tasks avoid the main model. 0 = off |
 | `SCHEDULER_QUOTA_GUARD_ACTION` | `fallback` | `fallback` runs guarded tasks on the fallback chain only (falls back to `skip` without a chain); `skip` skips them with an error in the task history |
@@ -1217,7 +1239,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `SKILL_SSH_IDENTITY_FILE` | — | Path to SSH private key file |
 | `SKILL_SSH_KNOWN_HOSTS` | `{DATA_DIR}/ssh_known_hosts` | known_hosts file `ssh_command` checks host keys against |
 | `SKILL_SSH_HOST_KEY_POLICY` | `accept-new` | `accept-new` (record a host's key on first contact, refuse a changed key), `strict` (only hosts already in the file) or `insecure` (no checking) |
-| `SKILL_WORKSPACE_DIR` | `{DATA_DIR}/workspace` | The one directory file-reading skills are confined to: `file_list` / `file_read` / `file_write` / `pdf_text`, `csv_query`, `yaml_query`, `sql_query` (SQLite and CSV/TSV/JSONL files), `calendar_ics` (.ics files) and `openapi` (relative spec paths) |
+| `SKILL_WORKSPACE_DIR` | `{DATA_DIR}/workspace` | The one directory file-reading skills are confined to: `file_list` / `file_read` / `file_write` / `pdf_text`, `csv_query`, `yaml_query`, `sql_query` (SQLite and CSV/TSV/JSONL files), `calendar_ics` (.ics files) and `openapi` (relative spec paths). Telegram uploads (`POST /api/files`) land in its `uploads/` folder |
 | `SKILL_WORKSPACE_MAX_MB` | `100` | Total size the workspace may grow to through `file_write` |
 | `SKILL_STATE_DB` | `{DATA_DIR}/skills_state.sqlite3` | SQLite file for `uptime_check` history and the `todo` list |
 | `SKILL_SSLLABS_EMAIL` | — | Registered e-mail for the SSL Labs v4 API; unset uses the anonymous v3 API |

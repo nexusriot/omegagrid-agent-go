@@ -15,6 +15,7 @@ import (
 // OllamaChat speaks to a local Ollama server's /api/chat endpoint and forces
 // JSON-mode output (format=json).
 type OllamaChat struct {
+	callTracker
 	baseURL string
 	model   string
 	client  *http.Client
@@ -45,26 +46,34 @@ func (o *OllamaChat) CompleteJSONContext(ctx context.Context, messages []Message
 		"format":   "json",
 		"options":  map[string]any{"temperature": 0.2},
 	}
-	raw, status, err := o.postChat(ctx, payload)
+	body, status, err := o.postChat(ctx, payload)
 	if err != nil {
 		return "", time.Since(t0).Seconds(), err
 	}
 	if status >= 400 {
-		return "", time.Since(t0).Seconds(), fmt.Errorf("ollama status %d: %s", status, truncate(string(raw), 300))
+		return "", time.Since(t0).Seconds(), fmt.Errorf("ollama status %d: %s", status, truncate(string(body), 300))
 	}
 	var out struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return "", time.Since(t0).Seconds(), fmt.Errorf("ollama decode: %w", err)
 	}
 	return out.Message.Content, time.Since(t0).Seconds(), nil
 }
 
-// postChat POSTs payload to /api/chat and returns the body and status.
-func (o *OllamaChat) postChat(ctx context.Context, payload map[string]any) ([]byte, int, error) {
+// postChat POSTs payload to /api/chat and returns the body and status, and
+// records the outcome as the client's last call.
+func (o *OllamaChat) postChat(ctx context.Context, payload map[string]any) (raw []byte, status int, err error) {
+	defer func() {
+		callErr := err
+		if callErr == nil && status >= 400 {
+			callErr = fmt.Errorf("ollama status %d: %s", status, truncate(string(raw), 300))
+		}
+		o.noteCall(ctx, callErr)
+	}()
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, 0, fmt.Errorf("marshal request: %w", err)
@@ -79,12 +88,12 @@ func (o *OllamaChat) postChat(ctx context.Context, payload map[string]any) ([]by
 		return nil, 0, fmt.Errorf("ollama post: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := readBody(resp.Body)
+	raw, err = readBody(resp.Body)
 	if err != nil {
 		return nil, 0, fmt.Errorf("ollama read body: %w", err)
 	}
 	if resp.StatusCode < 400 {
-		reportUsage(ctx, raw)
+		reportUsage(ctx, raw, o.model, o.usageRecorder())
 	}
 	return raw, resp.StatusCode, nil
 }

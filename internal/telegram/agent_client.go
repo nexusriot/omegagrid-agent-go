@@ -62,10 +62,20 @@ func (c *AgentClient) newRequest(ctx context.Context, method, path string, body 
 const skillsTimeout = 30 * time.Second
 
 // ListSkillsRaw fetches GET /api/skills and returns the raw JSON body.
-func (c *AgentClient) ListSkillsRaw() ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), skillsTimeout)
+func (c *AgentClient) ListSkillsRaw() ([]byte, error) { return c.getRaw("/api/skills", skillsTimeout) }
+
+// statusTimeout bounds GET /api/status; the embeddings probe inside it gives
+// up after 5s, so anything much longer means the gateway is stuck.
+const statusTimeout = 15 * time.Second
+
+// StatusRaw fetches GET /api/status and returns the raw JSON body.
+func (c *AgentClient) StatusRaw() ([]byte, error) { return c.getRaw("/api/status", statusTimeout) }
+
+// getRaw GETs path and returns the body, or an error for a non-2xx reply.
+func (c *AgentClient) getRaw(path string, timeout time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	req, err := c.newRequest(ctx, http.MethodGet, "/api/skills", nil)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -74,12 +84,12 @@ func (c *AgentClient) ListSkillsRaw() ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("gateway %d: %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("gateway %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
 }

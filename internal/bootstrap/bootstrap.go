@@ -118,6 +118,16 @@ func New(cfg config.Config) (*Services, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Every completion — agent run or not — lands in the usage ledger that
+	// /api/status sums into the subscription windows.
+	if rec, ok := chat.(llm.UsageRecording); ok {
+		rec.SetUsageRecorder(func(u llm.Usage) {
+			_ = mem.AddLLMUsage(memory.LLMUsage{
+				Model: u.Model, PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+				Allowance: u.Allowance, ListCost: u.ListCost, BillingSource: u.BillingSource,
+			})
+		})
+	}
 
 	sk, err := skills.New(cfg)
 	if err != nil {

@@ -77,6 +77,7 @@ omegagrid-agent-go/
 │   │   ├── server.go            #   router, CORS, middleware
 │   │   ├── chat.go              #   POST /api/query, /api/query/stream
 │   │   ├── health.go            #   GET /health
+│   │   ├── status.go            #   GET /api/status (Telegram /health)
 │   │   ├── history.go           #   sessions new/list/search/rename/delete, messages, usage stats
 │   │   ├── memory.go            #   memory add/search/list/get/update/delete, namespaces, export/import
 │   │   ├── scheduler.go         #   scheduler task CRUD, run-now, run history
@@ -234,7 +235,7 @@ All configuration is environment-driven, matching the original `.env` pattern.
 | Frontend | `FRONTEND_PORT` | 80 (Docker Compose only) |
 | LLM | `LLM_PROVIDER`, `CHAT_MODEL`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_CHAT_MODEL`, `OPENAI_TIMEOUT`, `OPENAI_API_MODE`, `OPENAI_REASONING_EFFORT`, `OPENAI_TEMPERATURE` | ollama, —, `http://127.0.0.1:11434`, `llama3:latest`, 120s, —, `https://api.openai.com/v1`, `gpt-4o-mini` (`gpt-5.3-codex` for `openai-codex`), 120s, auto, — (omitted), 0.2 |
 | LLM (DigitalOcean) | `DIGITALOCEAN_API_KEY`, `DIGITALOCEAN_BASE_URL`, `DIGITALOCEAN_CHAT_MODEL`, `DIGITALOCEAN_EMBED_MODEL`, `DIGITALOCEAN_TIMEOUT` | —, `https://inference.do-ai.run/v1`, `meta-llama/Llama-3.3-70B-Instruct`, `qwen3-embedding-0.6b`, 120s |
-| LLM (opencode) | `OPENCODE_API_KEY` (fallbacks `OPENCODE_GO_API_KEY`, `OPENCODE_ZEN_API_KEY`), `OPENCODE_BASE_URL`, `OPENCODE_CHAT_MODEL`, `OPENCODE_SESSION_ID`, `OPENCODE_TIMEOUT` | —, tier-dependent, tier-dependent, random per process, 120s |
+| LLM (opencode) | `OPENCODE_API_KEY` (fallbacks `OPENCODE_GO_API_KEY`, `OPENCODE_ZEN_API_KEY`), `OPENCODE_BASE_URL`, `OPENCODE_CHAT_MODEL`, `OPENCODE_SESSION_ID`, `OPENCODE_TIMEOUT`, `OPENCODE_LIMIT_5H` / `_WEEKLY` / `_MONTHLY` | —, tier-dependent, tier-dependent, random per process, 120s, 0 (unknown) |
 | Agent | `AGENT_DB`, `AGENT_CONTEXT_TAIL`, `AGENT_MEMORY_HITS`, `AGENT_MAX_STEPS`, `AGENT_PARALLEL_TOOLS`, `AGENT_MAX_PARALLEL`, `AGENT_TOOL_MODE` | `{DATA_DIR}/agent_memory.sqlite3`, 30, 5, 25, false, 4, auto |
 | Auto-memory | `AUTO_MEMORY_EXTRACT`, `AUTO_MEMORY_MAX_FACTS`, `AUTO_MEMORY_MIN_ANSWER_LEN` | false, 5, 80 |
 | Tool retrieval | `AGENT_TOOL_TOP_K`, `AGENT_TOOLS_PINNED` | 12, — |
@@ -1556,6 +1557,7 @@ passes `r.Context()` to `Agent.RunContext`, so a client disconnect aborts the ru
 | `GET` | `/api/sessions/{sid}/messages` | `handleSessionMessages` | In-process history store; `limit` (default 200, non-positive → default), `offset` (clamped to ≥0) |
 | `PATCH` | `/api/sessions/{sid}` | `handleRenameSession` | `{title}` (≤ 200 chars); 404 when absent |
 | `DELETE` | `/api/sessions/{sid}` | `handleDeleteSession` | Deletes the session and its messages; the audit log keeps its rows |
+| `GET` | `/api/status` | `handleStatus` | Token-gated: embeddings probe, the chat client's last call (`ok` / `error` / `unknown`), and the `llm_usage` ledger summed over rolling 5h / 7d / 30d windows — opencode `allowance` against `OPENCODE_LIMIT_*` as a percentage, else calls and tokens |
 | `GET` | `/api/stats/usage` | `handleUsage` | `days` (default 7, max 90): queries and audited tool calls per hour (≤ 2 days) or day, plus per-skill totals |
 | `POST` | `/api/memory/add` | `handleMemoryAdd` | In-process vector store |
 | `POST` | `/api/memory/search` | `handleMemorySearch` | In-process vector store |
@@ -1662,6 +1664,7 @@ Long-polling update handler.
 | `/ask <query>` | `handleAsk` | Explicit query (shows model/steps in footer) |
 | `/new` | `handleNew` | Start fresh session |
 | `/skills` | `handleSkills` | List available skills |
+| `/health` | `handleHealth` | Formats `GET /api/status`: gateway, embeddings, usage windows, main model's last call |
 | `/auth_add <id>` | `handleAuthAdd` | Admin: allowlist a Telegram user |
 | `/auth_list` | `handleAuthList` | Admin: show allowlist |
 | *(plain text)* | `handleText` | Treated as agent query |

@@ -70,6 +70,7 @@ func NewRouter(d Deps) http.Handler {
 		r.Patch("/sessions/{sid}", d.handleRenameSession)
 		r.Delete("/sessions/{sid}", d.handleDeleteSession)
 		r.Get("/stats/usage", d.handleUsage)
+		r.Get("/status", d.handleStatus)
 
 		r.Post("/memory/add", d.handleMemoryAdd)
 		r.Post("/memory/search", d.handleMemorySearch)

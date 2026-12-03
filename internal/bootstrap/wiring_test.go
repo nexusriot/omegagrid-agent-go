@@ -624,3 +624,37 @@ func TestRemoteToolCannotShadowExistingSkills(t *testing.T) {
 		}
 	}
 }
+
+// New() wires the chat client's usage recorder into the memory ledger, so a
+// completion made outside any agent run still counts toward /api/status.
+func TestNewRecordsLLMUsage(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":89,"completion_tokens":1,"opencode":{"billing_source":"go","list_cost":0.25,"allowance":1}}}`))
+	}))
+	defer relay.Close()
+	dir := t.TempDir()
+	cfg := config.Config{
+		DataDir: dir, Provider: "opencode",
+		OpenCodeAPIKey: "k", OpenCodeBaseURL: relay.URL, OpenCodeChatModel: "kimi-k3", OpenCodeTimeoutSec: 5,
+		OllamaURL: "http://127.0.0.1:19999", OllamaEmbedModel: "e", OllamaTimeoutSec: 0.1,
+		AgentDB: filepath.Join(dir, "agent.sqlite3"), VectorDir: filepath.Join(dir, "chromem"), VectorCollection: "m",
+		SkillsDir: filepath.Join(dir, "skills"), SchedulerDB: filepath.Join(dir, "scheduler.sqlite3"),
+		DedupDistance: 0.08, SchedulerTickSec: 3600, AuditMaxBlobBytes: 65536,
+	}
+	svc, cleanup, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+
+	if _, _, err := svc.Chat.CompleteJSON([]llm.Message{{Role: "user", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Memory.LLMUsageSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Calls != 1 || got.Allowance != 1 || got.ListCost != 0.25 || got.PromptTokens != 89 || got.CompletionTokens != 1 {
+		t.Fatalf("ledger = %+v", got)
+	}
+}

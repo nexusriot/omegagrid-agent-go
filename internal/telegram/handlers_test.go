@@ -117,7 +117,7 @@ func TestHandleStartShowsHelp(t *testing.T) {
 	b.handle(command(1, "start", ""))
 
 	got := f.lastMessage(t)
-	for _, want := range []string{"/ask", "/new", "/skills", "/auth_add", "/auth_list"} {
+	for _, want := range []string{"/ask", "/new", "/skills", "/health", "/auth_add", "/auth_list"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("help text is missing %q:\n%s", want, got)
 		}

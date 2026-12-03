@@ -9,6 +9,8 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"time"
 )
 
 // Message is a single chat turn. ToolCalls (on an assistant turn) and
@@ -48,10 +50,17 @@ func Complete(ctx context.Context, c ChatClient, messages []Message) (string, fl
 	return c.CompleteJSON(messages)
 }
 
-// Usage is the token count of one completion, when the backend reports it.
+// Usage is what one completion cost, when the backend reports it: token
+// counts, plus — on the opencode relay only — the share of the subscription
+// allowance it consumed (usage.opencode.allowance; list_cost is the same
+// call at list price). Model is filled in by the client that made the call.
 type Usage struct {
 	PromptTokens     int64
 	CompletionTokens int64
+	Allowance        float64
+	ListCost         float64
+	BillingSource    string // opencode: "go" (subscription) or another tier
+	Model            string
 }
 
 type usageSinkKey struct{}
@@ -63,33 +72,121 @@ func WithUsageSink(ctx context.Context, fn func(Usage)) context.Context {
 	return context.WithValue(ctx, usageSinkKey{}, fn)
 }
 
-// reportUsage reads the token counts from a response body — OpenAI chat
-// completions (usage.prompt_tokens / completion_tokens), the Responses API
-// (usage.input_tokens / output_tokens) or Ollama (prompt_eval_count /
-// eval_count) — and hands them to ctx's sink, if it has one.
-func reportUsage(ctx context.Context, raw []byte) {
-	fn, _ := ctx.Value(usageSinkKey{}).(func(Usage))
-	if fn == nil {
-		return
-	}
+// parseUsage reads the usage from a response body — OpenAI chat completions
+// (usage.prompt_tokens / completion_tokens), the Responses API
+// (usage.input_tokens / output_tokens), Ollama (prompt_eval_count /
+// eval_count) and opencode's usage.opencode block. ok is false when the body
+// reports nothing.
+func parseUsage(raw []byte) (u Usage, ok bool) {
 	var body struct {
 		Usage struct {
 			PromptTokens     int64 `json:"prompt_tokens"`
 			CompletionTokens int64 `json:"completion_tokens"`
 			InputTokens      int64 `json:"input_tokens"`
 			OutputTokens     int64 `json:"output_tokens"`
+			OpenCode         *struct {
+				BillingSource string  `json:"billing_source"`
+				ListCost      float64 `json:"list_cost"`
+				Allowance     float64 `json:"allowance"`
+			} `json:"opencode"`
 		} `json:"usage"`
 		PromptEvalCount int64 `json:"prompt_eval_count"`
 		EvalCount       int64 `json:"eval_count"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
-		return
+		return Usage{}, false
 	}
-	u := Usage{
+	u = Usage{
 		PromptTokens:     body.Usage.PromptTokens + body.Usage.InputTokens + body.PromptEvalCount,
 		CompletionTokens: body.Usage.CompletionTokens + body.Usage.OutputTokens + body.EvalCount,
 	}
-	if u.PromptTokens > 0 || u.CompletionTokens > 0 {
+	if oc := body.Usage.OpenCode; oc != nil {
+		u.Allowance, u.ListCost, u.BillingSource = oc.Allowance, oc.ListCost, oc.BillingSource
+	}
+	return u, u.PromptTokens > 0 || u.CompletionTokens > 0 || u.Allowance > 0 || u.ListCost > 0
+}
+
+// reportUsage parses raw's usage and hands it to ctx's sink, if it has one,
+// and to rec (the client's process-wide recorder), if set.
+func reportUsage(ctx context.Context, raw []byte, model string, rec func(Usage)) {
+	fn, _ := ctx.Value(usageSinkKey{}).(func(Usage))
+	if fn == nil && rec == nil {
+		return
+	}
+	u, ok := parseUsage(raw)
+	if !ok {
+		return
+	}
+	u.Model = model
+	if fn != nil {
 		fn(u)
 	}
+	if rec != nil {
+		rec(u)
+	}
+}
+
+// CallStatus is the outcome of a client's most recent completion.
+type CallStatus struct {
+	At    time.Time
+	OK    bool
+	Error string
+}
+
+// StatusReporter is implemented by clients that remember their last call, so
+// /health can say whether the model works without spending a request on it.
+type StatusReporter interface {
+	LastCall() (CallStatus, bool)
+}
+
+// UsageRecording is implemented by clients that can report every
+// completion's usage to one process-wide recorder (the usage ledger behind
+// the subscription-window percentages), not only to a per-run sink.
+type UsageRecording interface {
+	SetUsageRecorder(fn func(Usage))
+}
+
+// callTracker holds a client's usage recorder and last-call status. Embedded
+// in the chat clients; safe for concurrent use.
+type callTracker struct {
+	mu       sync.Mutex
+	recorder func(Usage)
+	last     CallStatus
+	hasLast  bool
+}
+
+// SetUsageRecorder installs fn as the recorder for every later completion.
+func (t *callTracker) SetUsageRecorder(fn func(Usage)) {
+	t.mu.Lock()
+	t.recorder = fn
+	t.mu.Unlock()
+}
+
+func (t *callTracker) usageRecorder() func(Usage) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.recorder
+}
+
+// LastCall returns the most recent completion's outcome; ok is false before
+// the first one.
+func (t *callTracker) LastCall() (CallStatus, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last, t.hasLast
+}
+
+// noteCall records a completion's outcome. A call the caller cancelled says
+// nothing about the model, so it leaves the previous status in place.
+func (t *callTracker) noteCall(ctx context.Context, err error) {
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	st := CallStatus{At: time.Now(), OK: err == nil}
+	if err != nil {
+		st.Error = truncate(err.Error(), 300)
+	}
+	t.mu.Lock()
+	t.last, t.hasLast = st, true
+	t.mu.Unlock()
 }

@@ -19,6 +19,7 @@ import (
 // OpenAIChat speaks to either /chat/completions (regular OpenAI/Azure/etc.)
 // or /responses (Codex-style models). Mode is selected at construction time.
 type OpenAIChat struct {
+	callTracker
 	apiKey  string
 	baseURL string
 	// mu guards model, which a 410 ModelDeprecated reply rewrites in place
@@ -188,8 +189,10 @@ func (o *OpenAIChat) postWithRetry(ctx context.Context, url string, body []byte)
 
 // post sends one request built by build (called afresh for every attempt, so
 // a self-heal that rewrites the model or drops temperature takes effect) and
-// returns the 2xx response body. label prefixes error messages.
-func (o *OpenAIChat) post(ctx context.Context, path, label string, build func() map[string]any) ([]byte, error) {
+// returns the 2xx response body. label prefixes error messages. The outcome
+// is recorded as the client's last call.
+func (o *OpenAIChat) post(ctx context.Context, path, label string, build func() map[string]any) (raw []byte, err error) {
+	defer func() { o.noteCall(ctx, err) }()
 	for attempt := 0; ; attempt++ {
 		body, err := json.Marshal(build())
 		if err != nil {
@@ -205,7 +208,7 @@ func (o *OpenAIChat) post(ctx context.Context, path, label string, build func() 
 			return nil, fmt.Errorf("openai read body: %w", err)
 		}
 		if resp.StatusCode < 400 {
-			reportUsage(ctx, raw)
+			reportUsage(ctx, raw, o.Model(), o.usageRecorder())
 			return raw, nil
 		}
 		if attempt < maxSelfHeal && o.healAfterError(resp.StatusCode, raw) {

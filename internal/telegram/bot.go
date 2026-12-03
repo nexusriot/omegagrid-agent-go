@@ -163,6 +163,8 @@ func (b *Bot) handle(msg *tgbotapi.Message) {
 			b.handleNew(msg)
 		case "skills":
 			b.handleSkills(msg)
+		case "health":
+			b.handleHealth(msg)
 		case "auth_add":
 			b.handleAuthAdd(msg)
 		case "auth_list":
@@ -238,6 +240,7 @@ func (b *Bot) handleStart(msg *tgbotapi.Message) {
 			"/ask <question> - Ask the agent explicitly\n"+
 			"/new - Start a new session\n"+
 			"/skills - List available skills\n"+
+			"/health - Gateway, model and usage status\n"+
 			"/auth_add <telegram_id> - Admin only, allow a user\n"+
 			"/auth_list - Admin only, list allowed users"+extra)
 }

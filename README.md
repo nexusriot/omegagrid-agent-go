@@ -970,6 +970,7 @@ Commands (plain text that is not a `/command` is sent to the agent as a question
 | `/ask <question>` | Ask the agent explicitly (answer is suffixed with model + step count) |
 | `/new` | Start a new session |
 | `/skills` | List available skills |
+| `/health` | Gateway and embeddings status, the chat model's last call, and (opencode) how much of the 5-hour / weekly / monthly allowance this gateway has used |
 | `/auth_add <telegram_id>` | Admin only — allow a user |
 | `/auth_list` | Admin only — list allowed users |
 
@@ -1151,6 +1152,7 @@ which defaults to on, is turned off by `false`/`0`/`no`/`off`.
 | `OPENCODE_CHAT_MODEL` | `kimi-k2.7-code` | opencode chat model (`claude-sonnet-5` on the `zen` tier) |
 | `OPENCODE_SESSION_ID` | random per process | Value for the mandatory `x-opencode-session` header. Pin it to share one prompt-cache lane across processes |
 | `OPENCODE_TIMEOUT` | `120` | opencode request timeout (seconds) |
+| `OPENCODE_LIMIT_5H` / `OPENCODE_LIMIT_WEEKLY` / `OPENCODE_LIMIT_MONTHLY` | `0` | Go-plan caps, in the units of the relay's per-response `usage.opencode.allowance`; `/health` divides the allowance summed over rolling 5-hour / 7-day / 30-day windows by them (0 = show the amount used, no percentage). Counts this gateway's calls only |
 | `EMBED_PROVIDER` | `{LLM_PROVIDER}` | Embeddings backend, when it should differ from the chat provider. `opencode` serves no embeddings, so with it unset embeddings fall back to Ollama; set it when no Ollama is reachable |
 | `AGENT_DB` | `{DATA_DIR}/agent_memory.sqlite3` | Conversation history database |
 | `AGENT_VECTOR_DIR` | `{DATA_DIR}/chromem` | chromem-go vector database directory |

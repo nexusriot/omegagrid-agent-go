@@ -4,6 +4,18 @@ Versions follow [semantic versioning](https://semver.org/) and match the git
 tags (`0.7.0`, no `v` prefix). The version lives in one place,
 `internal/version/version.go`; see [Versioning](README.md#versioning).
 
+## Unreleased
+
+### Added
+
+- **Telegram `/health`** and token-gated **`GET /api/status`**: gateway and
+  embeddings status, the chat model's last call (no probe request is spent),
+  and usage over rolling 5-hour / weekly / monthly windows. On opencode the
+  windows sum each response's `usage.opencode.allowance` and, with
+  `OPENCODE_LIMIT_5H` / `_WEEKLY` / `_MONTHLY` set, show a percentage of the
+  plan; other providers show calls and tokens. Backed by a new `llm_usage`
+  table (one row per completion, kept 45 days).
+
 ## 0.7.0 — 2026-11-18
 
 Approval gate, tool retrieval, run traces, and twelve new skills.

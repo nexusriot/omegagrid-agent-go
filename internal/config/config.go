@@ -59,6 +59,12 @@ type Config struct {
 	OpenCodeChatModel  string
 	OpenCodeSessionID  string
 	OpenCodeTimeoutSec float64
+	// Subscription caps for the 5-hour, weekly and monthly windows, in the
+	// units of usage.opencode.allowance. 0 = unknown: /health then shows the
+	// amount used without a percentage.
+	OpenCodeLimit5H      float64
+	OpenCodeLimitWeekly  float64
+	OpenCodeLimitMonthly float64
 
 	// Memory / vector store
 	AgentDB              string
@@ -208,6 +214,9 @@ func Load() Config {
 		OpenCodeChatModel:         os.Getenv("OPENCODE_CHAT_MODEL"),
 		OpenCodeSessionID:         strings.TrimSpace(os.Getenv("OPENCODE_SESSION_ID")),
 		OpenCodeTimeoutSec:        atofOr(os.Getenv("OPENCODE_TIMEOUT"), 120),
+		OpenCodeLimit5H:           atofOr(os.Getenv("OPENCODE_LIMIT_5H"), 0),
+		OpenCodeLimitWeekly:       atofOr(os.Getenv("OPENCODE_LIMIT_WEEKLY"), 0),
+		OpenCodeLimitMonthly:      atofOr(os.Getenv("OPENCODE_LIMIT_MONTHLY"), 0),
 		EmbedProvider:             strings.ToLower(strings.TrimSpace(os.Getenv("EMBED_PROVIDER"))),
 		SkillHTTPTimeout:          atofOr(os.Getenv("SKILL_HTTP_TIMEOUT"), 30),
 		SkillShellEnabled:         isTruthy(os.Getenv("SKILL_SHELL_ENABLED")),

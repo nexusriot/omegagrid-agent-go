@@ -26,6 +26,7 @@ func clearEnv(t *testing.T) {
 		"OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "OPENCODE_ZEN_API_KEY",
 		"OPENCODE_BASE_URL", "OPENCODE_CHAT_MODEL", "OPENCODE_SESSION_ID",
 		"OPENCODE_TIMEOUT", "EMBED_PROVIDER",
+		"OPENCODE_LIMIT_5H", "OPENCODE_LIMIT_WEEKLY", "OPENCODE_LIMIT_MONTHLY",
 		"SKILL_HTTP_TIMEOUT", "SKILL_SHELL_ENABLED", "SKILL_SSH_ENABLED",
 		"SKILL_SSH_PRIVATE_KEY", "SKILL_SSH_DEFAULT_USER", "SKILL_SSH_IDENTITY_FILE",
 		"SKILL_ALLOW_PRIVATE_NETWORKS", "SKILL_SHELL_SANDBOX", "SKILL_SHELL_SANDBOX_NETWORK",
@@ -1023,5 +1024,23 @@ func TestOpenAPIPerNameEnv(t *testing.T) {
 	}
 	if c.SkillOpenAPIBaseURL["my-billing.v2"] != "https://billing.test/v2" || len(c.SkillOpenAPIBaseURL) != 1 {
 		t.Fatalf("base %v", c.SkillOpenAPIBaseURL)
+	}
+}
+
+func TestOpenCodeLimits(t *testing.T) {
+	clearEnv(t)
+	c := Load()
+	if c.OpenCodeLimit5H != 0 || c.OpenCodeLimitWeekly != 0 || c.OpenCodeLimitMonthly != 0 {
+		t.Fatalf("limits default to %v/%v/%v, want 0 (unknown)", c.OpenCodeLimit5H, c.OpenCodeLimitWeekly, c.OpenCodeLimitMonthly)
+	}
+	t.Setenv("OPENCODE_LIMIT_5H", "12.5")
+	t.Setenv("OPENCODE_LIMIT_WEEKLY", "30")
+	t.Setenv("OPENCODE_LIMIT_MONTHLY", "not-a-number")
+	c = Load()
+	if c.OpenCodeLimit5H != 12.5 || c.OpenCodeLimitWeekly != 30 {
+		t.Errorf("limits = %v/%v, want 12.5/30", c.OpenCodeLimit5H, c.OpenCodeLimitWeekly)
+	}
+	if c.OpenCodeLimitMonthly != 0 {
+		t.Errorf("garbage OPENCODE_LIMIT_MONTHLY = %v, want 0", c.OpenCodeLimitMonthly)
 	}
 }

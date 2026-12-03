@@ -64,6 +64,10 @@ func newHistoryStore(path string) (*historyStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := initLLMUsageTable(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &historyStore{db: db}, nil
 }
 
